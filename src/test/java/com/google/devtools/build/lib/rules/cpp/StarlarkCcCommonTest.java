@@ -5298,6 +5298,26 @@ public class StarlarkCcCommonTest extends BuildViewTestCase {
   }
 
   @Test
+  public void testDotfileDynamicLibraryIsEvalError() throws Exception {
+    // rules_cc treats a dotfile such as ".swift-version" as having no extension and accepts it as a
+    // dynamic library. Older rules_cc versions pass it to this builtin. A bad library must be a
+    // normal evaluation error, not an IllegalArgumentException that crashes Bazel.
+    scratch.file("foo/BUILD", "filegroup(name = 'a', srcs = ['.swift-version'])");
+    RuleContext ruleContext = getRuleContext(getConfiguredTarget("//foo:a"));
+    Artifact library = getSourceArtifact("foo/.swift-version");
+
+    EvalException e =
+        assertThrows(
+            EvalException.class,
+            () ->
+                SolibSymlinkAction.getDynamicLibrarySymlink(
+                    ruleContext, "_solib_k8", library, PathFragment.create("libfoo.so")));
+    assertThat(e)
+        .hasMessageThat()
+        .contains("Library '.swift-version' does not match expected filetype");
+  }
+
+  @Test
   @SuppressWarnings("unchecked")
   public void testCcOutputsMerging() throws Exception {
     setupCcOutputsTest();
