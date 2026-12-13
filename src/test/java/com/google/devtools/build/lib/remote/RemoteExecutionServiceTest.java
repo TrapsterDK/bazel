@@ -2964,11 +2964,12 @@ public class RemoteExecutionServiceTest {
     int uploadCount = Runtime.getRuntime().availableProcessors();
     CountDownLatch uploadsStarted = new CountDownLatch(uploadCount);
     CountDownLatch uploadsMayFinish = new CountDownLatch(1);
-    doAnswer(invocationOnMock -> {
-          uploadsStarted.countDown();
-          uploadsMayFinish.await();
-          return null;
-        })
+    doAnswer(
+            invocationOnMock -> {
+              uploadsStarted.countDown();
+              uploadsMayFinish.await();
+              return null;
+            })
         .when(cache)
         .ensureInputsPresent(any(), any(), any(), anyBoolean());
     ActionInput input = ActionInputHelper.fromPath("inputs/foo");
@@ -2985,18 +2986,19 @@ public class RemoteExecutionServiceTest {
 
     try (ExecutorService executorService = Executors.newFixedThreadPool(uploadCount)) {
       for (int i = 0; i < uploadCount; ++i) {
-        executorService.execute(() -> {
-          try {
-            service.uploadInputsIfNotPresent(action, /* force= */ false);
-          } catch (Throwable e) {
-            error.set(e);
-          }
-        });
+        executorService.execute(
+            () -> {
+              try {
+                service.uploadInputsIfNotPresent(action, /* force= */ false);
+              } catch (Throwable e) {
+                error.set(e);
+              }
+            });
       }
       uploadsStarted.await();
       try {
         // Hangs if the ongoing uploads hold all permits needed to build a remote action.
-        var _ = service.buildRemoteAction(spawn, context);
+        var unused = service.buildRemoteAction(spawn, context);
       } finally {
         uploadsMayFinish.countDown();
       }

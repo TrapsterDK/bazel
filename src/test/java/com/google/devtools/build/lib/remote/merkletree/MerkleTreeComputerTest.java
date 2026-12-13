@@ -96,7 +96,8 @@ public class MerkleTreeComputerTest {
     treeArtifactInput.getPath().createDirectoryAndParents();
     var treeArtifactBuilder = TreeArtifactValue.newBuilder(treeArtifactInput);
     var treeFileArtifact = Artifact.TreeFileArtifact.createTreeOutput(treeArtifactInput, "file");
-    FileSystemUtils.writeContentAsLatin1(treeFileArtifact.getPath(), "file content");
+    FileSystemUtils.writeContentAsLatin1(
+        treeFileArtifact.getPath(), "subsequent call file content");
     treeArtifactBuilder.putChild(
         treeFileArtifact, FileArtifactValue.createForTesting(treeFileArtifact));
     fakeFileCache.putTreeArtifact(treeArtifactInput, treeArtifactBuilder.build());
@@ -208,7 +209,8 @@ public class MerkleTreeComputerTest {
     treeArtifactInput.getPath().createDirectoryAndParents();
     var treeArtifactBuilder = TreeArtifactValue.newBuilder(treeArtifactInput);
     var treeFileArtifact = Artifact.TreeFileArtifact.createTreeOutput(treeArtifactInput, "file");
-    FileSystemUtils.writeContentAsLatin1(treeFileArtifact.getPath(), "file content");
+    FileSystemUtils.writeContentAsLatin1(
+        treeFileArtifact.getPath(), "concurrent call file content");
     treeArtifactBuilder.putChild(
         treeFileArtifact, FileArtifactValue.createForTesting(treeFileArtifact));
     fakeFileCache.putTreeArtifact(treeArtifactInput, treeArtifactBuilder.build());
@@ -444,6 +446,112 @@ public class MerkleTreeComputerTest {
     assertThat(uploader.ensureInputsPresentCount.get()).isEqualTo(1);
   }
 
+  @Test
+  public void treeArtifactSubtree_reusedForEqualValueByLaterBuild() throws Exception {
+    var treeArtifactInput =
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(
+            artifactRoot, "dir/subdir/rebuilt_tree_artifact");
+    treeArtifactInput.getPath().createDirectoryAndParents();
+    var treeFileArtifact = Artifact.TreeFileArtifact.createTreeOutput(treeArtifactInput, "file");
+    FileSystemUtils.writeContentAsLatin1(treeFileArtifact.getPath(), "unchanged file content");
+    var spawn = new SpawnBuilder().withInputs(treeArtifactInput).build();
+    var uploader = new CountingMerkleTreeUploader();
+
+    for (int i = 0; i < 2; i++) {
+      // Each build sees a new but equal value, as when the generating action reran.
+      var fakeFileCache = new FakeActionInputFileCache();
+      fakeFileCache.putTreeArtifact(
+          treeArtifactInput,
+          TreeArtifactValue.newBuilder(treeArtifactInput)
+              .putChild(treeFileArtifact, FileArtifactValue.createForTesting(treeFileArtifact))
+              .build());
+      var unused =
+          createMerkleTreeComputer(uploader)
+              .buildForSpawn(
+                  spawn,
+                  ImmutableSet.of(),
+                  /* scrubber= */ null,
+                  createSpawnExecutionContext(spawn, fakeFileCache),
+                  RemotePathResolver.createDefault(execRoot),
+                  MerkleTreeComputer.BlobPolicy.KEEP);
+    }
+
+    assertThat(uploader.ensureInputsPresentCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void sourceDirectorySubtree_reusedForEqualMetadataByLaterBuild() throws Exception {
+    var sourceRoot = ArtifactRoot.asSourceRoot(Root.fromPath(execRoot));
+    var sourceDirectory =
+        ActionsTestUtil.createArtifactWithExecPath(
+            sourceRoot, PathFragment.create("recreated_src_dir"));
+    sourceDirectory.getPath().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(
+        sourceDirectory.getPath().getChild("file"), "source directory file content");
+    var spawn = new SpawnBuilder().withInputs(sourceDirectory).build();
+    var uploader = new CountingMerkleTreeUploader();
+
+    for (int i = 0; i < 2; i++) {
+      // Each build sees a new but equal value, as when the metadata was recreated.
+      var fakeFileCache = new FakeActionInputFileCache();
+      fakeFileCache.put(sourceDirectory, FileArtifactValue.createForDirectoryWithMtime(1234));
+      var unused =
+          createMerkleTreeComputer(uploader)
+              .buildForSpawn(
+                  spawn,
+                  ImmutableSet.of(),
+                  /* scrubber= */ null,
+                  createSpawnExecutionContext(spawn, fakeFileCache),
+                  RemotePathResolver.createDefault(execRoot),
+                  MerkleTreeComputer.BlobPolicy.KEEP);
+    }
+
+    assertThat(uploader.ensureInputsPresentCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void sourceDirectories_withEqualMetadata_haveTheirOwnSubtrees() throws Exception {
+    var sourceRoot = ArtifactRoot.asSourceRoot(Root.fromPath(execRoot));
+    var directories = new ArrayList<ActionInput>();
+    var files = new ArrayList<ActionInput>();
+    var metadata = new FakeActionInputFileCache();
+    for (var name : ImmutableList.of("first_dir", "second_dir")) {
+      var directory =
+          ActionsTestUtil.createArtifactWithExecPath(sourceRoot, PathFragment.create(name));
+      directories.add(directory);
+      metadata.put(directory, FileArtifactValue.createForDirectoryWithMtime(1234));
+      files.add(createSourceFile(metadata, name + "/file", name + " content"));
+    }
+    var computer = createMerkleTreeComputer(/* uploader= */ null);
+
+    var directoriesSpawn = new SpawnBuilder().withInputs(directories).build();
+    var filesSpawn = new SpawnBuilder().withInputs(files).build();
+
+    assertThat(buildDiscarded(computer, directoriesSpawn, metadata))
+        .isEqualTo(buildDiscarded(computer, filesSpawn, metadata));
+  }
+
+  @Test
+  public void largeSourceDirectory_matchesIndividualFiles() throws Exception {
+    var sourceRoot = ArtifactRoot.asSourceRoot(Root.fromPath(execRoot));
+    var directory =
+        ActionsTestUtil.createArtifactWithExecPath(sourceRoot, PathFragment.create("large_dir"));
+    var metadata = new FakeActionInputFileCache();
+    var files = new ArrayList<ActionInput>();
+    for (int i = 0; i < 300; i++) {
+      files.add(createSourceFile(metadata, "large_dir/sub" + i % 7 + "/file" + i, "content" + i));
+    }
+    metadata.put(directory, FileArtifactValue.createForTesting(directory));
+    var computer = createMerkleTreeComputer(/* uploader= */ null);
+
+    var directorySpawn = new SpawnBuilder().withInputs(directory).build();
+    var filesSpawn = new SpawnBuilder().withInputs(files).build();
+
+    var directoryTree = buildDiscarded(computer, directorySpawn, metadata);
+    assertThat(directoryTree).isEqualTo(buildDiscarded(computer, filesSpawn, metadata));
+    assertThat(directoryTree.inputFiles()).isEqualTo(300);
+  }
+
   /** A {@link MerkleTreeUploader} that only counts calls to {@link #ensureInputsPresent}. */
   private static final class CountingMerkleTreeUploader implements MerkleTreeUploader {
     final AtomicInteger ensureInputsPresentCount = new AtomicInteger();
@@ -647,6 +755,8 @@ public class MerkleTreeComputerTest {
     var computer =
         new MerkleTreeComputer(
             digestUtil, /* remoteExecutionCache= */ null, "request", "command", WORKSPACE_NAME);
+    // Discard the digest of the empty blob computed by the constructor.
+    digestUtil.directoryHashes.set(0);
 
     var first = buildDiscarded(computer, spawn, metadata);
     int hashes = digestUtil.directoryHashes.getAndSet(0);
