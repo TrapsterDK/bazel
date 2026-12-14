@@ -992,6 +992,9 @@ public class RemoteExecutionService {
     for (Path realPath : localOutputs) {
       Path tmpPath = Preconditions.checkNotNull(realToTmpPath.get(realPath));
       realPath.getParentDirectory().createDirectoryAndParents();
+      if (tmpPath.isDirectory(Symlinks.NOFOLLOW)) {
+        realPath.deleteTree();
+      }
       FileSystemUtils.moveFile(tmpPath, realPath);
     }
   }
