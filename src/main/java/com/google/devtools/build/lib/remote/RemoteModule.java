@@ -340,7 +340,9 @@ public final class RemoteModule extends BlazeModule {
             remoteOptions.getRemoteInstanceName(),
             remoteOptions.getRemoteAcceptCached(),
             remoteOptions.getRemoteUploadLocalResults(),
-            verboseFailures));
+            verboseFailures,
+            remoteOptions.getRemoteTimeout(),
+            retryScheduler));
     if (env.getDirectories().getOutputBase().getFileSystem()
         instanceof RemoteExternalOverlayFileSystem remoteFs) {
       remoteFs.beforeCommand(

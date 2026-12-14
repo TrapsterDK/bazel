@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.remote;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
+import static com.google.common.util.concurrent.Futures.immediateFailedFuture;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static com.google.common.util.concurrent.Futures.transformAsync;
 import static com.google.common.util.concurrent.Futures.whenAllComplete;
@@ -72,11 +73,14 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.ExtensionRegistryLite;
 import io.grpc.Status;
 import java.io.IOException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.annotation.Nullable;
 
@@ -143,6 +147,8 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
   private final boolean acceptCached;
   private final boolean uploadLocalResults;
   private final boolean verboseFailures;
+  private final Duration remoteTimeout;
+  private final ScheduledExecutorService timeoutScheduler;
   private final Action baseAction;
   private final Digest commandDigest;
 
@@ -161,7 +167,9 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
       String commandId,
       boolean acceptCached,
       boolean uploadLocalResults,
-      boolean verboseFailures) {
+      boolean verboseFailures,
+      Duration remoteTimeout,
+      ScheduledExecutorService timeoutScheduler) {
     this.directories = directories;
     this.cache = cache;
     this.buildRequestId = buildRequestId;
@@ -169,6 +177,8 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     this.acceptCached = acceptCached;
     this.uploadLocalResults = uploadLocalResults;
     this.verboseFailures = verboseFailures;
+    this.remoteTimeout = remoteTimeout;
+    this.timeoutScheduler = timeoutScheduler;
     this.baseAction =
         Action.newBuilder()
             .setCommandDigest(cache.digestUtil().compute(COMMAND))
@@ -242,10 +252,14 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
           manifest.getDirectoryTree(result.getOutputDirectories(0).getTreeDigest()),
           markerFileContent);
     } catch (ExecException | IOException e) {
+      String unreachableNote = maybeMarkUnreachable(e);
+      if (unreachableNote.isEmpty() && isUnreachable(e)) {
+        return;
+      }
       reporter.handle(
           Event.warn(
               "Failed to upload repo contents to remote cache for repo %s: %s%s"
-                  .formatted(repoName, maybeGetStackTrace(e), maybeMarkUnreachable(e))));
+                  .formatted(repoName, maybeGetStackTrace(e), unreachableNote)));
     }
   }
 
@@ -262,9 +276,13 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     try {
       return doLookupCache(repoName, repoDir, predeclaredInputHash, env);
     } catch (IOException e) {
+      String unreachableNote = maybeMarkUnreachable(e);
+      if (unreachableNote.isEmpty() && isUnreachable(e)) {
+        return false;
+      }
       throw new IOException(
           "Failed to look up repo %s in the remote repo contents cache: %s%s"
-              .formatted(repoName, maybeGetStackTrace(e), maybeMarkUnreachable(e)),
+              .formatted(repoName, maybeGetStackTrace(e), unreachableNote),
           e);
     }
   }
@@ -293,16 +311,21 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     // Inlining is an optional feature, so we have to be prepared to download the marker file.
     if (markerFile.getContents().isEmpty()) {
       markerFileContentFuture =
-          cache.downloadBlob(
-              context, MARKER_FILE_PATH, /* execPath= */ null, markerFile.getDigest());
+          withRemoteTimeout(
+              cache.downloadBlob(
+                  context, MARKER_FILE_PATH, /* execPath= */ null, markerFile.getDigest()));
     } else {
       markerFileContentFuture = immediateFuture(markerFile.getContents().toByteArray());
     }
     var repoDirectory = finalEntry.repoDirectory();
     var repoDirectoryContentFuture =
         transformAsync(
-            cache.downloadBlobAsByteString(
-                context, REPO_DIRECTORY_PATH, /* execPath= */ null, repoDirectory.getTreeDigest()),
+            withRemoteTimeout(
+                cache.downloadBlobAsByteString(
+                    context,
+                    REPO_DIRECTORY_PATH,
+                    /* execPath= */ null,
+                    repoDirectory.getTreeDigest())),
             (treeBytes) ->
                 immediateFuture(
                     Tree.parseFrom(treeBytes, ExtensionRegistryLite.getEmptyRegistry())),
@@ -376,8 +399,9 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     // references it.
     waitForBulkTransfer(
         ImmutableSet.of(
-            cache.uploadBlob(
-                context, commandDigest, (Blob) COMMAND_BYTES::newInput, /* force= */ false)));
+            withRemoteTimeout(
+                cache.uploadBlob(
+                    context, commandDigest, (Blob) COMMAND_BYTES::newInput, /* force= */ false))));
 
     String rollingHash = predeclaredInputHash;
     var batches = RepoRecordedInput.WithValue.splitIntoBatches(recordedInputValues);
@@ -411,8 +435,9 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     var actionKey = cache.digestUtil().computeActionKey(action);
     var currentInputsFuture =
         Futures.transformAsync(
-            cache.downloadActionResultAsync(
-                context, actionKey, /* inlineOutErr= */ true, ImmutableSet.of()),
+            withRemoteTimeout(
+                cache.downloadActionResultAsync(
+                    context, actionKey, /* inlineOutErr= */ true, ImmutableSet.of())),
             (currentResult) -> {
               if (currentResult == null || !hasStdout(currentResult.actionResult())) {
                 return immediateFuture("");
@@ -449,18 +474,22 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
           var actionResult =
               ActionResult.newBuilder().setExitCode(0).setStdoutDigest(stdoutDigest).build();
           return whenAllSucceed(
-                  cache.uploadBlob(
-                      context,
-                      actionKey.digest(),
-                      (Blob) action.toByteString()::newInput,
-                      /* force= */ false),
-                  cache.uploadBlob(
-                      context,
-                      stdoutDigest,
-                      (Blob) ByteString.copyFrom(stdoutBytes)::newInput,
-                      /* force= */ false))
+                  withRemoteTimeout(
+                      cache.uploadBlob(
+                          context,
+                          actionKey.digest(),
+                          (Blob) action.toByteString()::newInput,
+                          /* force= */ false)),
+                  withRemoteTimeout(
+                      cache.uploadBlob(
+                          context,
+                          stdoutDigest,
+                          (Blob) ByteString.copyFrom(stdoutBytes)::newInput,
+                          /* force= */ false)))
               .callAsync(
-                  () -> cache.uploadActionResult(context, actionKey, actionResult),
+                  () ->
+                      withRemoteTimeout(
+                          cache.uploadActionResult(context, actionKey, actionResult)),
                   directExecutor());
         },
         directExecutor());
@@ -540,8 +569,9 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     // is an intermediate node, the full result will be contained in the stdout, which should thus
     // also be inlined.
     var cachedActionResultFuture =
-        cache.downloadActionResultAsync(
-            context, actionKey, /* inlineOutErr= */ true, ImmutableSet.of(MARKER_FILE_PATH));
+        withRemoteTimeout(
+            cache.downloadActionResultAsync(
+                context, actionKey, /* inlineOutErr= */ true, ImmutableSet.of(MARKER_FILE_PATH)));
     WorkerSkyKeyComputeState.yieldForFuture(env, cachedActionResultFuture);
     var cachedActionResult = getFromFuture(cachedActionResultFuture);
     if (cachedActionResult == null) {
@@ -630,8 +660,29 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
           StringUnsafe.newInstance(actionResult.getStdoutRaw().toByteArray(), StringUnsafe.LATIN1));
     }
     return Futures.transform(
-        cache.downloadBlob(context, actionResult.getStdoutDigest()),
+        withRemoteTimeout(cache.downloadBlob(context, actionResult.getStdoutDigest())),
         stdout -> StringUnsafe.newInstance(stdout, StringUnsafe.LATIN1),
+        directExecutor());
+  }
+
+  /**
+   * Fails the given remote cache call with {@code DEADLINE_EXCEEDED} and cancels it if it doesn't
+   * complete within {@code --remote_timeout}, even if it is stuck before or outside a gRPC call.
+   */
+  private <T> ListenableFuture<T> withRemoteTimeout(ListenableFuture<T> future) {
+    return Futures.catchingAsync(
+        Futures.withTimeout(future, remoteTimeout, timeoutScheduler),
+        TimeoutException.class,
+        e -> {
+          // Futures.withTimeout fails its future before it cancels the call, so a caller could
+          // see the failure while the call still runs.
+          future.cancel(true);
+          return immediateFailedFuture(
+              new IOException(
+                  Status.DEADLINE_EXCEEDED
+                      .withDescription("no response from the remote cache within --remote_timeout")
+                      .asRuntimeException()));
+        },
         directExecutor());
   }
 

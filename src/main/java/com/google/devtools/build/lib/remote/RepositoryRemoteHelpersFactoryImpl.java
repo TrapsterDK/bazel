@@ -18,6 +18,8 @@ import com.google.devtools.build.lib.remote.common.RemoteExecutionClient;
 import com.google.devtools.build.lib.runtime.RemoteRepoContentsCache;
 import com.google.devtools.build.lib.runtime.RepositoryRemoteExecutor;
 import com.google.devtools.build.lib.runtime.RepositoryRemoteHelpersFactory;
+import java.time.Duration;
+import java.util.concurrent.ScheduledExecutorService;
 import javax.annotation.Nullable;
 
 /** Factory for {@link RemoteRepositoryRemoteExecutor} and {@link RemoteRepoContentsCacheImpl}. */
@@ -34,6 +36,8 @@ class RepositoryRemoteHelpersFactoryImpl implements RepositoryRemoteHelpersFacto
   private final boolean acceptCached;
   private final boolean uploadLocalResults;
   private final boolean verboseFailures;
+  private final Duration remoteTimeout;
+  private final ScheduledExecutorService timeoutScheduler;
 
   RepositoryRemoteHelpersFactoryImpl(
       BlazeDirectories directories,
@@ -45,7 +49,9 @@ class RepositoryRemoteHelpersFactoryImpl implements RepositoryRemoteHelpersFacto
       String remoteInstanceName,
       boolean acceptCached,
       boolean uploadLocalResults,
-      boolean verboseFailures) {
+      boolean verboseFailures,
+      Duration remoteTimeout,
+      ScheduledExecutorService timeoutScheduler) {
     this.directories = directories;
     this.cache = cache;
     this.remoteExecutor = remoteExecutor;
@@ -56,6 +62,8 @@ class RepositoryRemoteHelpersFactoryImpl implements RepositoryRemoteHelpersFacto
     this.acceptCached = acceptCached;
     this.uploadLocalResults = uploadLocalResults;
     this.verboseFailures = verboseFailures;
+    this.remoteTimeout = remoteTimeout;
+    this.timeoutScheduler = timeoutScheduler;
   }
 
   @Nullable
@@ -85,6 +93,8 @@ class RepositoryRemoteHelpersFactoryImpl implements RepositoryRemoteHelpersFacto
         commandId,
         acceptCached,
         uploadLocalResults,
-        verboseFailures);
+        verboseFailures,
+        remoteTimeout,
+        timeoutScheduler);
   }
 }
