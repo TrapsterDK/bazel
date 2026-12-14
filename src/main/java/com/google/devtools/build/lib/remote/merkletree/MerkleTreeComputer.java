@@ -41,6 +41,7 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.google.common.base.Suppliers;
 import com.google.common.base.Throwables;
 import com.google.common.collect.Collections2;
 import com.google.common.collect.ImmutableList;
@@ -86,6 +87,7 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.Symlinks;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedOutputStream;
 import java.io.IOException;
 import java.util.ArrayDeque;
@@ -104,6 +106,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -178,6 +181,14 @@ public final class MerkleTreeComputer {
       Caffeine.newBuilder().weakKeys().build();
   private static final Cache<Object, MerkleTree.RootOnly> persistentNonToolSubTreeCache =
       Caffeine.newBuilder().weakKeys().build();
+
+  // Keyed on a digest of the contents of the subtree, which compares by value. This finds the
+  // subtree of an aggregate input whose cache key is equal to, but not the same instance as, the
+  // one of an earlier computation, e.g. a tree artifact with unchanged contents whose generating
+  // action reran, or an identical tree artifact in another configuration. Unlike weak keys, these
+  // keys don't track the lifetime of the contents, so the cache is bounded.
+  private static final Cache<ContentKey, MerkleTree.RootOnly> persistentContentSubTreeCache =
+      Caffeine.newBuilder().maximumSize(100_000).build();
 
   // @GuardedBy("MerkleTreeComputer.class") for writes, reads use double-checked locking.
   @Nullable private static volatile Scrubber lastScrubber;
@@ -280,6 +291,12 @@ public final class MerkleTreeComputer {
    * directories may share.
    */
   private record SourceDirectoryKey(PathFragment execPath, FileArtifactValue metadata) {}
+   * The key of {@link #persistentContentSubTreeCache}.
+   *
+   * @param contentDigest a digest of the contents of the subtree
+   * @param isTool whether the subtree consists of tool inputs
+   */
+  private record ContentKey(ByteString contentDigest, boolean isTool) {}
 
   /**
    * Whether an ongoing computation with the attributes {@code ongoing} produces a result that also
@@ -343,6 +360,7 @@ public final class MerkleTreeComputer {
         if (!Objects.equals(scrubber, lastScrubber)) {
           persistentToolSubTreeCache.invalidateAll();
           persistentNonToolSubTreeCache.invalidateAll();
+          persistentContentSubTreeCache.invalidateAll();
           lastScrubber = scrubber;
         }
       }
@@ -938,6 +956,9 @@ public final class MerkleTreeComputer {
         yield computeIfAbsent(
             metadata,
             new SourceDirectoryKey(artifact.getExecPath(), metadata),
+            // Without source directory tracking, the metadata of a source directory only consists
+            // of its modification time and thus doesn't describe its contents.
+            /* contentDigest= */ null,
             // Source artifacts are not path mapped.
             /* unmappedExecPath= */ null,
             () -> explodeDirectory(artifact, artifactPathResolver).entrySet(),
@@ -985,6 +1006,7 @@ public final class MerkleTreeComputer {
         // time linear in the size of the runfiles tree.
         runfilesArtifactValue.getMetadata(),
         runfilesArtifactValue.getMetadata(),
+        /* contentDigest= */ null,
         // Runfiles metadata already encodes the exec path of the root.
         /* unmappedExecPath= */ null,
         () ->
@@ -1023,6 +1045,7 @@ public final class MerkleTreeComputer {
         // instance on every call and is thus unusable as an identity-compared weak key.
         treeArtifactValue,
         treeArtifactValue,
+        () -> treeContentDigest(treeArtifactValue),
         unmappedExecPath,
         () ->
             ImmutableList.sortedCopyOf(
@@ -1038,6 +1061,24 @@ public final class MerkleTreeComputer {
         blobPolicy);
   }
 
+  /**
+   * Returns a digest of the contents of a tree artifact, or null if its digest doesn't describe
+   * them.
+   *
+   * <p>The digest of a tree artifact covers the parent-relative path and the metadata of every
+   * child, which is all that its subtree consists of, but the metadata of a child without a digest
+   * only contributes its modification time.
+   */
+  @Nullable
+  private static ByteString treeContentDigest(TreeArtifactValue treeArtifactValue) {
+    for (var metadata : treeArtifactValue.getChildValues().values()) {
+      if (metadata.getDigest() == null) {
+        return null;
+      }
+    }
+    return ByteString.copyFrom(treeArtifactValue.getDigest());
+  }
+
   private interface SortedInputsSupplier<T> {
     Collection<T> compute() throws IOException, InterruptedException;
   }
@@ -1051,6 +1092,10 @@ public final class MerkleTreeComputer {
    * @param inFlightKey a value that fully describes the contents of the aggregate input. The
    *     in-flight cache compares it by value, so among the eligible values prefer the one with the
    *     cheapest {@link #hashCode} and {@link #equals}.
+   * @param contentDigest computes a digest of the contents of the aggregate input, or returns null
+   *     if there is none. It is only called if {@code cacheKey} isn't found in the persistent cache
+   *     and to store the computed subtree in {@link #persistentContentSubTreeCache}. Null if the
+   *     aggregate input never has such a digest.
    * @param unmappedExecPath the exec path of the aggregate input before path mapping to be added to
    *     the cache key, null if this aggregate input is not subject to path mapping or the metadata
    *     already includes the path
@@ -1058,6 +1103,7 @@ public final class MerkleTreeComputer {
   private <T> ListenableFuture<MerkleTree.RootOnly> computeIfAbsent(
       Object cacheKey,
       Object inFlightKey,
+      @Nullable Supplier<ByteString> contentDigest,
       @Nullable PathFragment unmappedExecPath,
       SortedInputsSupplier<T> sortedInputsSupplier,
       Function<? super T, PathFragment> getPath,
@@ -1068,10 +1114,19 @@ public final class MerkleTreeComputer {
       @Nullable RemoteActionExecutionContext remoteActionExecutionContext,
       BlobPolicy blobPolicy) {
     var persistentCache = isTool ? persistentToolSubTreeCache : persistentNonToolSubTreeCache;
+    Supplier<ContentKey> contentKey =
+        Suppliers.memoize(
+            () -> {
+              var digest = contentDigest != null ? contentDigest.get() : null;
+              return digest != null ? new ContentKey(digest, isTool) : null;
+            });
     if (blobPolicy == BlobPolicy.KEEP_AND_REUPLOAD) {
       persistentCache.invalidate(cacheKey);
+      if (contentKey.get() != null) {
+        persistentContentSubTreeCache.invalidate(contentKey.get());
+      }
     } else {
-      var cachedRoot = persistentCache.getIfPresent(cacheKey);
+      var cachedRoot = getPersistentRoot(persistentCache, cacheKey, contentKey);
       if (cachedRoot != null
           && (blobPolicy == BlobPolicy.DISCARD
               || cachedRoot instanceof MerkleTree.RootOnly.BlobsUploaded)) {
@@ -1096,7 +1151,7 @@ public final class MerkleTreeComputer {
         () -> {
           // A concurrent computation may have completed and populated the persistent cache after
           // this one had already passed the check above. Recheck it to avoid unnecessary work.
-          var cachedRoot = persistentCache.getIfPresent(cacheKey);
+          var cachedRoot = getPersistentRoot(persistentCache, cacheKey, contentKey);
           if (cachedRoot != null
               && (blobPolicy == BlobPolicy.DISCARD
                   || cachedRoot instanceof MerkleTree.RootOnly.BlobsUploaded)) {
@@ -1141,17 +1196,7 @@ public final class MerkleTreeComputer {
                 }
                 // Move the computed root to the persistent cache so that it can be reused by later
                 // builds.
-                persistentCache
-                    .asMap()
-                    .compute(
-                        cacheKey,
-                        (unused, oldRoot) -> {
-                          // Don't downgrade the cached root from one indicating that its blobs have
-                          // been uploaded.
-                          return oldRoot instanceof MerkleTree.RootOnly.BlobsUploaded
-                              ? oldRoot
-                              : merkleTree.root();
-                        });
+                putPersistentRoot(persistentCache, cacheKey, contentKey.get(), merkleTree.root());
                 return merkleTree.root();
               },
               uploadBlobs && merkleTreeUploader != null
@@ -1169,6 +1214,37 @@ public final class MerkleTreeComputer {
         attributes,
         /* canJoin= */ ongoing -> canJoin(ongoing, attributes),
         buildMerkleTreeTaskSupplier);
+  }
+
+  @Nullable
+  private static MerkleTree.RootOnly getPersistentRoot(
+      Cache<Object, MerkleTree.RootOnly> persistentCache,
+      Object cacheKey,
+      Supplier<ContentKey> contentKey) {
+    var root = persistentCache.getIfPresent(cacheKey);
+    if (root != null || contentKey.get() == null) {
+      return root;
+    }
+    root = persistentContentSubTreeCache.getIfPresent(contentKey.get());
+    if (root != null) {
+      // Later lookups for the same instance take the cheaper identity path.
+      putPersistentRoot(persistentCache, cacheKey, /* contentKey= */ null, root);
+    }
+    return root;
+  }
+
+  private static void putPersistentRoot(
+      Cache<Object, MerkleTree.RootOnly> persistentCache,
+      Object cacheKey,
+      @Nullable ContentKey contentKey,
+      MerkleTree.RootOnly root) {
+    // Don't downgrade a cached root from one indicating that its blobs have been uploaded.
+    BiFunction<Object, MerkleTree.RootOnly, MerkleTree.RootOnly> merge =
+        (unused, oldRoot) -> oldRoot instanceof MerkleTree.RootOnly.BlobsUploaded ? oldRoot : root;
+    persistentCache.asMap().compute(cacheKey, merge);
+    if (contentKey != null) {
+      persistentContentSubTreeCache.asMap().compute(contentKey, merge);
+    }
   }
 
   private static <T> T getFromFuture(Future<T> future) throws IOException, InterruptedException {
