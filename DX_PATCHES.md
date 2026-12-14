@@ -127,7 +127,9 @@ On top:
   is never registered as `sandboxed`, and it only accepts path mapped spawns, even when a
   `--strategy` flag names it. `windows-sandbox` rejects path mapped spawns, since it runs in the
   main execroot. External repo Merkle subtrees are also reused for path mapped spawns whose mapper
-  leaves the repo paths unchanged. Upstream: #33405, #33406.
+  leaves the repo paths unchanged. A path mapped spawn deduplicated against one in another
+  configuration replaces its tree artifact directory instead of failing to rename onto it.
+  Upstream: #33405, #33406, #33411, #33412.
 - Open upstream PRs: #32986, #32954, #33073, #32292, #31644, #33081, #31987, #33078, #33061,
   #31744, #33045, #33074, #33136, #33172, #33173, #31046, #31309, #31592, #31301, #30789,
-  #33253, #33254, #33304, #33323, #33373, #33408, #33409.
+  #33253, #33254, #33304, #33323, #33373, #33406, #33408, #33409, #33412.
