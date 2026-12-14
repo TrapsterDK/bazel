@@ -113,6 +113,11 @@ public final class HardlinkSandboxedSpawnRunnerTest extends SandboxedSpawnRunner
   }
 
   @Test
+  public void spawnWithoutPathMapping_isRejected() {
+    assertThat(runner.canExec(new SpawnBuilder("tool").build())).isFalse();
+  }
+
+  @Test
   public void windowsSandbox_rejectsPathMappedSpawns() {
     WindowsSandboxedSpawnRunner windowsSandbox =
         new WindowsSandboxedSpawnRunner(
