@@ -298,6 +298,8 @@ public final class MerkleTreeComputer {
    * directories may share.
    */
   private record SourceDirectoryKey(PathFragment execPath, FileArtifactValue metadata) {}
+
+  /**
    * The key of {@link #persistentContentSubTreeCache}.
    *
    * @param contentDigest a digest of the contents of the subtree
@@ -537,6 +539,8 @@ public final class MerkleTreeComputer {
                       alwaysFalse(),
                       /* spawnScrubber= */ null,
                       metadataProvider,
+                      // Nothing was precomputed, so no source metadata has been recorded yet.
+                      new SourceArtifactMetadata(inputs.size()),
                       pathResolver,
                       BlobPolicy.DISCARD)
                   .root();
