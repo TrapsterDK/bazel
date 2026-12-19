@@ -1110,6 +1110,16 @@ public final class RemoteModule extends BlazeModule {
   }
 
   @Override
+  @Nullable
+  public DetailedExitCode getTransientFailure() {
+    return env != null
+            && env.getDirectories().getOutputBase().getFileSystem()
+                instanceof RemoteExternalOverlayFileSystem remoteFs
+        ? remoteFs.getLostFilesFailure()
+        : null;
+  }
+
+  @Override
   public void afterCommand() {
     Preconditions.checkNotNull(blockWaitingModule, "blockWaitingModule must not be null");
 
