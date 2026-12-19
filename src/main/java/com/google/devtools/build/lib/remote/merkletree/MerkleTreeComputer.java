@@ -389,8 +389,7 @@ public final class MerkleTreeComputer {
                 // order has to be retained.
                 var allInputs =
                     ImmutableList.sortedCopyOf(
-                        comparing(
-                            input -> pathMapper.map(input.getExecPath()), HIERARCHICAL_COMPARATOR),
+                        comparing(ActionInput::getExecPath, pathMapper::compareMappedPaths),
                         concat(spawn.getInputFiles().flatten(), outputDirectories));
                 List<ActionInput> inputsToBuild = allInputs;
                 if (blobPolicy == BlobPolicy.DISCARD
