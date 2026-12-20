@@ -23,18 +23,17 @@ import static org.mockito.Mockito.when;
 import build.bazel.remote.execution.v2.ActionResult;
 import build.bazel.remote.execution.v2.Digest;
 import com.google.common.collect.Iterables;
+import com.google.common.eventbus.EventBus;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
-import com.google.devtools.build.lib.events.EventBusEventHandler;
 import com.google.devtools.build.lib.events.EventKind;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.events.StoredEventHandler;
-import com.google.devtools.build.lib.remote.common.ActionKey;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
+import com.google.devtools.build.lib.remote.common.RemoteCacheClient.ActionKey;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.remote.util.InMemoryCacheClient;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
@@ -49,10 +48,7 @@ import io.grpc.Status;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.Set;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
-import javax.annotation.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -66,8 +62,7 @@ public final class RemoteRepoContentsCacheImplTest {
   /** A remote cache that fails every request with the given status and counts the requests. */
   private static final class FailingCacheClient extends InMemoryCacheClient {
     private final AtomicInteger requests = new AtomicInteger();
-    @Nullable private volatile Status.Code failure;
-    @Nullable private volatile SettableFuture<ActionResult> unansweredActionResult;
+    private volatile Status.Code failure;
 
     @Override
     public ListenableFuture<ActionResult> downloadActionResult(
@@ -76,8 +71,7 @@ public final class RemoteRepoContentsCacheImplTest {
         boolean inlineOutErr,
         Set<String> inlineOutputFiles) {
       requests.incrementAndGet();
-      var unanswered = unansweredActionResult;
-      return unanswered != null ? unanswered : fail();
+      return fail();
     }
 
     @Override
@@ -98,23 +92,12 @@ public final class RemoteRepoContentsCacheImplTest {
       new DigestUtil(SyscallCache.NO_CACHE, DigestHashFunction.SHA256);
   private final FailingCacheClient cacheClient = new FailingCacheClient();
   private final StoredEventHandler events = new StoredEventHandler();
-  private final ScheduledExecutorService timeoutScheduler =
-      Executors.newSingleThreadScheduledExecutor();
   private RemoteExternalOverlayFileSystem overlay;
   private RemoteRepoContentsCacheImpl repoContentsCache;
   private SkyFunction.Environment env;
 
   @Before
   public void setUp() throws Exception {
-    env = mock(SkyFunction.Environment.class);
-    when(env.getListener()).thenReturn(events);
-    createCache(Duration.ofMinutes(1));
-  }
-
-  private void createCache(Duration remoteTimeout) {
-    if (overlay != null) {
-      overlay.afterCommand();
-    }
     var nativeFs = new InMemoryFileSystem(DigestHashFunction.SHA256);
     overlay = new RemoteExternalOverlayFileSystem(EXTERNAL_ROOT, nativeFs);
     var cache = new InMemoryCombinedCache(cacheClient, digestUtil);
@@ -141,14 +124,14 @@ public final class RemoteRepoContentsCacheImplTest {
             /* acceptCached= */ true,
             /* uploadLocalResults= */ true,
             /* verboseFailures= */ false,
-            remoteTimeout,
-            timeoutScheduler);
+            /* canFindMissingBlobs= */ true);
+    env = mock(SkyFunction.Environment.class);
+    when(env.getListener()).thenReturn(events);
   }
 
   @After
   public void tearDown() {
     overlay.afterCommand();
-    timeoutScheduler.shutdownNow();
   }
 
   @Test
@@ -181,22 +164,6 @@ public final class RemoteRepoContentsCacheImplTest {
     upload("third");
     assertThat(cacheClient.requests.get()).isEqualTo(requests);
     assertThat(events.getEvents()).hasSize(1);
-  }
-
-  @Test
-  public void lookupCache_actionResultNeverAnswers_missAfterRemoteTimeout() throws Exception {
-    createCache(Duration.ofMillis(100));
-    var unanswered = SettableFuture.<ActionResult>create();
-    cacheClient.unansweredActionResult = unanswered;
-
-    var e = assertThrows(IOException.class, () -> lookup("first"));
-    assertThat(e).hasMessageThat().contains("DEADLINE_EXCEEDED");
-    assertThat(e).hasMessageThat().contains("not using the remote repo contents cache");
-    assertThat(unanswered.isCancelled()).isTrue();
-    int requests = cacheClient.requests.get();
-
-    assertThat(lookup("second")).isFalse();
-    assertThat(cacheClient.requests.get()).isEqualTo(requests);
   }
 
   @Test
