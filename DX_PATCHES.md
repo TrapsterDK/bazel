@@ -107,6 +107,8 @@ One commit per PR, its head adapted to 10.0.0rc4 where needed.
 - Key persistent workers on the paths of their tool files (#33642, fixes #33641).
 - Reject Starlark flags from packages with errors in platform `flags` and platform mappings
   (#33661).
+- Follow symlinks from native repos into cached repos in the overlay (#31497, fixes #32346), on
+  the 10.0.0rc4 `hasExactSymlinkTarget` API.
 
 ## Fork patches
 
@@ -132,38 +134,41 @@ Filed upstream:
   (#33652).
 - Don't chmod another directory through a tree artifact's root symlink (#33655, fixes #33343).
 
-Not to be filed:
+Kept until the base has the upstream fix, which needs master code that 10.0.0rc4 lacks:
 
-- Every remote call of the remote repo contents cache fails after `--remote_timeout`, even if it
-  is stuck outside a gRPC call. On master the gRPC deadline already bounds these calls.
-- Wait for materializations that outlive their callers before deleting a repo, so a refetch
-  doesn't fail with "Directory not empty". No realistic window for this on master.
-- Key the remote, disk and action caches on whether symlinks are emulated with copies (Windows
-  without `--windows_enable_symlinks`). Only matters if both modes share one cache.
 - Fetch a repo again when the remote cache has lost its files: commands end with the exit code for
   lost remote files, so the retry fetches the repo again. This covers reading a file and
-  materializing a repo for `ctx.path`. Duplicates #30451 and #31452 (#30218).
-- Resolve symlinks into in-memory repos when reading external repos. #31497 fixes the same bug
-  (#32346). A smaller alternative that materializes the targets of an up-to-date repo's symlinks
-  when its marker is checked wasn't filed either.
-- Keep interrupts as interrupts while building shared Merkle subtrees. On master the
-  TaskDeduplicator only cancels a computation once all its callers have cancelled (#30516).
-  Unrelated: master's `MerkleTreeComputerTest.testSubtreeComputationCancelled` hung in 2 of 50
-  runs.
+  materializing a repo for `ctx.path`. Upstream: #31452 (#30218), or #30451. Both conflict with
+  rc4's remote repo contents cache overlay, which master has since rewritten. Replace this with
+  #31452 once the base has that rewrite.
 - Load all Starlark flags of a command together, so flags in different repos share one fetch
-  round (devhusdk/bazel#119, events fix devhusdk/bazel#121). Not to be filed: bazelbuild/bazel#33354
-  from another author parses them in one Skyframe evaluation, and #33661 keeps that rejecting flags
-  from packages with errors. #33354 doesn't apply to 10.0.0rc4, which still has scoped flags; take
-  it instead of this once the base has it. On GitHub runners (devhusdk/bazel run 50688957536, 7
+  round (devhusdk/bazel#119, events fix devhusdk/bazel#121). bazelbuild/bazel#33354 from another
+  author parses them in one Skyframe evaluation, and #33661 keeps that rejecting flags from
+  packages with errors. #33354 doesn't apply to 10.0.0rc4, which still has scoped flags; take it
+  instead of this once the base has it. On GitHub runners (devhusdk/bazel run 50688957536, 7
   interleaved runs, 6 rule sets, `build --nobuild`), cold median wall time is 19.8 s on master,
   16.0 s with this and 16.2 s with #33354 on Windows, and 8.55 s, 7.41 s and 7.39 s on Linux.
   Warm: 18.2 s, 15.9 s and 15.2 s on Windows; 8.36 s, 7.06 s and 7.17 s on Linux. This and #33354
   are within the noise of each other.
-- Windows worker sandbox hard links (dropped above, not to be filed either). On windows-latest
-  runners (TrapsterDK run 50638889985) they cut peak disk from 2140 MB to 277 MB but left wall
-  time unchanged (55.0 s and 54.0 s clean, 40.9 s and 40.4 s incremental). A no-op build rose
-  from 0.23-0.68 s to 0.57-1.09 s, because hard links change the ChangeTime of the inputs and
-  164 actions recheck them. They also drop the isolation of copies and lock the jars.
+
+Dropped in dx6, with what replaces them:
+
+- Resolve symlinks into in-memory repos when reading external repos: replaced by #31497 (above).
+  Its tests `testGlobThroughSymlinkFromUpToDateRepoIntoInMemoryRepo` and
+  `prefetchFiles_nativeRepoSymlinkIntoInMemoryRepo_materializesTarget` pass with #31497.
+- Keep interrupts as interrupts while building shared Merkle subtrees: covered by #30516
+  (TaskDeduplicator), which rc4 has.
+- Bound every remote repo contents cache call by `--remote_timeout`: covered by the gRPC deadline
+  of #29912, which rc4 has.
+- Wait for materializations that outlive their callers before deleting a repo: dropped without a
+  replacement. Its two tests fail without it, so the "Directory not empty" refetch race is back.
+- Key the caches on whether Windows symlinks are emulated with copies: dropped. Caches key inputs
+  by contents, not by how they are staged (sandboxed and local spawns on Linux share keys too),
+  cache hits recreate symlinks in the reader's own mode, and no failure was seen.
+- Windows worker sandbox hard links (TrapsterDK run 50638889985): peak disk 2140 MB to 277 MB,
+  but no faster (55.0 s and 54.0 s clean, 40.9 s and 40.4 s incremental), and a no-op build rose
+  from 0.23-0.68 s to 0.57-1.09 s because 164 actions recheck inputs whose ChangeTime the links
+  change.
 
 ## Dropped on 10.0
 
