@@ -23,6 +23,7 @@ import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.Symlinks;
 import java.io.IOException;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -129,7 +130,7 @@ final class WorkerExecRoot {
       if (inputs.getFiles().containsKey(fragment)) {
         Path fileDest = inputs.getFiles().get(fragment);
         if (fileDest != null) {
-          key.createSymbolicLink(fileDest);
+          stageInputFile(key, fileDest);
         } else {
           FileSystemUtils.createEmptyFile(key);
         }
@@ -140,6 +141,28 @@ final class WorkerExecRoot {
         }
       }
     }
+  }
+
+  /**
+   * Stages the input file {@code target} at {@code link}.
+   *
+   * <p>Where the file system emulates symlinks with copies (Windows without symlink support), an
+   * existing regular file is hard linked instead, which takes no disk space and no time to copy.
+   * The worker sandbox deletes and stages its copies again for every request, so this matters most
+   * for large tool files such as a JDK.
+   */
+  private static void stageInputFile(Path link, Path target) throws IOException {
+    if (!link.getFileSystem().supportsSymbolicLinksNatively(link.asFragment())
+        && target.isFile(Symlinks.FOLLOW)) {
+      try {
+        target.createHardLink(link);
+        return;
+      } catch (IOException e) {
+        // For example, the target is on another volume or has reached the file system's limit of
+        // links. Fall back to a copy.
+      }
+    }
+    link.createSymbolicLink(target);
   }
 
   public void copyOutputs(Path execRoot, SandboxOutputs outputs)
