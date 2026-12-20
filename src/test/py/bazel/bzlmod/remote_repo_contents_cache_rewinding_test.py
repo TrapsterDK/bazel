@@ -212,6 +212,127 @@ class RemoteRepoContentsCacheRewindingTest(
     self.assertIn('JUST FETCHED', stderr)
     self.assertTrue(os.path.exists(os.path.join(repo_dir, 'sub/BUILD')))
 
+  def setUpRepoLosingFileBeforePath(self, use_extension):
+    # @my_repo is retrieved from the cache to load defs.bzl. The remote cache
+    # then loses another file of it, right before ctx.path materializes the
+    # entire repo.
+    digest = hashlib.sha256(b'lost data').hexdigest()
+    blob_path = os.path.join(self._cas_path, 'cas', digest[:2], digest)
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ]
+        + (
+            [
+                'ext = use_extension("//:reader.bzl", "ext")',
+                'use_repo(ext, "reader")',
+            ]
+            if use_extension
+            else [
+                'reader = use_repo_rule("//:reader.bzl", "reader")',
+                'reader(name = "reader")',
+            ]
+        ),
+    )
+    self.ScratchFile(
+        'BUILD.bazel', ['filegroup(name="uses_reader", srcs=["@reader"])']
+    )
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "exports_files([\'data.txt\'])")',
+            '  rctx.file("defs.bzl", "MARKER = 1")',
+            '  rctx.file("data.txt", "lost data")',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    self.ScratchFile(
+        'reader.bzl',
+        [
+            'load("@my_repo//:defs.bzl", "MARKER")',
+            'def _read(ctx):',
+            '  if ctx.getenv("LOSE_FILE"):',
+            '    if ctx.os.name.startswith("windows"):',
+            '      ctx.execute(["cmd.exe", "/c", "del", %s])'
+            % json.dumps(blob_path.replace('/', '\\')),
+            '    else:',
+            '      ctx.execute(["rm", "-f", %s])' % json.dumps(blob_path),
+            '  print("READ: " + ctx.read(ctx.path(Label("@my_repo//:data.txt"))))',
+            'def _reader_impl(rctx):',
+            '  if rctx.attr.read:',
+            '    _read(rctx)',
+            '  rctx.file("BUILD", "filegroup(name=\'reader\')")',
+            'reader = repository_rule(',
+            '  _reader_impl,',
+            '  attrs = {"read": attr.bool(default = True)},',
+            ')',
+            'def _ext_impl(mctx):',
+            '  _read(mctx)',
+            '  reader(name = "reader", read = False)',
+            'ext = module_extension(_ext_impl)',
+        ],
+    )
+
+    # First fetch: not cached
+    _, _, stderr = self.RunBazel(['build', '@reader'])
+    stderr = '\n'.join(stderr)
+    self.assertIn('JUST FETCHED', stderr)
+    self.assertIn('READ: lost data', stderr)
+
+    self.RunBazel(['clean', '--expunge'])
+    self.assertTrue(os.path.exists(blob_path))
+
+  def doTestLostRemoteFile_retriedByPath(self, use_extension):
+    self.setUpRepoLosingFileBeforePath(use_extension)
+
+    _, _, stderr = self.RunBazel(
+        ['build', '@reader'], env_add={'LOSE_FILE': '1'}
+    )
+    stderr = '\n'.join(stderr)
+    self.assertIn('no longer available in the remote cache', stderr)
+    self.assertEqual(
+        1,
+        stderr.count(
+            'Found transient remote cache error, retrying the build...'
+        ),
+    )
+    self.assertIn('JUST FETCHED', stderr)
+    self.assertIn('READ: lost data', stderr)
+
+  def testLostRemoteFile_moduleExtensionPath(self):
+    self.doTestLostRemoteFile_retriedByPath(use_extension=True)
+
+  def testLostRemoteFile_repoRulePath(self):
+    self.doTestLostRemoteFile_retriedByPath(use_extension=False)
+
+  def doTestLostRemoteFile_commandWithoutRetries(self, args):
+    # Commands without --experimental_remote_cache_eviction_retries report the
+    # lost file and leave it to the next command to fetch the repo again.
+    self.setUpRepoLosingFileBeforePath(use_extension=True)
+
+    exit_code, _, stderr = self.RunBazel(
+        args, env_add={'LOSE_FILE': '1'}, allow_failure=True
+    )
+    self.AssertExitCode(exit_code, 39, stderr)
+    self.assertIn(
+        'no longer available in the remote cache', '\n'.join(stderr)
+    )
+
+    _, _, stderr = self.RunBazel(args, env_add={'LOSE_FILE': '1'})
+    stderr = '\n'.join(stderr)
+    self.assertIn('JUST FETCHED', stderr)
+    self.assertIn('READ: lost data', stderr)
+
+  def testLostRemoteFile_moduleExtensionPath_mod(self):
+    self.doTestLostRemoteFile_commandWithoutRetries(
+        ['mod', 'show_repo', '@reader']
+    )
+
   def testLostRemoteFile_bazelignore(self):
     # The .bazelignore file of a repo is only read when one of its packages is
     # first looked up, which can happen long after the repo has been retrieved

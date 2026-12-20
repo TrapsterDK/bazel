@@ -28,6 +28,7 @@ import build.bazel.remote.execution.v2.Tree;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.ImmutableSortedSet;
 import com.google.common.collect.Iterables;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.ListeningExecutorService;
@@ -45,6 +46,7 @@ import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
+import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.vfs.DetailedIOException;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Dirent;
@@ -194,6 +196,27 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
       evictInMemoryRepo(repo.getName());
       throw e;
     }
+  }
+
+  /**
+   * Returns the failure to report for a failed command that couldn't read files of in-memory repos,
+   * or null if there are none. As these repos are evicted after the command, retrying it fetches
+   * them again.
+   */
+  @Nullable
+  public DetailedExitCode getLostFilesFailure() {
+    if (reposWithLostFiles.isEmpty()) {
+      return null;
+    }
+    return DetailedExitCode.of(
+        FailureDetails.FailureDetail.newBuilder()
+            .setMessage(
+                "files of these repos can't be read from the remote cache: "
+                    + String.join(", ", ImmutableSortedSet.copyOf(reposWithLostFiles)))
+            .setFilesystem(
+                FailureDetails.Filesystem.newBuilder()
+                    .setCode(FailureDetails.Filesystem.Code.REMOTE_FILE_EVICTED))
+            .build());
   }
 
   /** Removes the contents of the given repo from the in-memory overlay file system. */
@@ -518,6 +541,19 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
     reporter.post(new MaterializationProgress(repo, requester, /* finished= */ false));
     try {
       materializeSubtree(externalDirectory.getChild(repo.getName()));
+    } catch (BulkTransferException e) {
+      if (e.allCausedByCacheNotFoundException()) {
+        // Evict the repo after the command so that it is fetched again, as for a lost file that is
+        // read from memory.
+        reposWithLostFiles.add(repo.getName());
+        throw new DetailedIOException(
+            "files of %s are no longer available in the remote cache: %s"
+                .formatted(repo, e.getMessage()),
+            e,
+            FailureDetails.Filesystem.Code.REMOTE_FILE_EVICTED,
+            SkyFunctionException.Transience.TRANSIENT);
+      }
+      throw e;
     } finally {
       reporter.post(new MaterializationProgress(repo, requester, /* finished= */ true));
     }
