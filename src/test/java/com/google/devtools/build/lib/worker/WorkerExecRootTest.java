@@ -42,7 +42,10 @@ public class WorkerExecRootTest {
 
   @Before
   public final void setupTestDirs() throws IOException {
-    FileSystem fileSystem = new InMemoryFileSystem(DigestHashFunction.SHA256);
+    setUpTestDirs(new InMemoryFileSystem(DigestHashFunction.SHA256));
+  }
+
+  private void setUpTestDirs(FileSystem fileSystem) throws IOException {
     Path testRoot = fileSystem.getPath(TestUtils.tmpDir());
     testRoot.createDirectoryAndParents();
 
@@ -207,5 +210,89 @@ public class WorkerExecRootTest {
     assertThat(
             FileSystemUtils.readContent(workDir.getRelative("some_file"), Charset.defaultCharset()))
         .isEmpty();
+  }
+
+  @Test
+  public void withoutSymlinks_hardLinksInputFiles() throws Exception {
+    setUpTestDirs(new NoSymlinksFileSystem(/* hardLinksFail= */ false));
+    SandboxHelper sandboxHelper =
+        new SandboxHelper(execRoot, workDir).addAndCreateInputFile("tool.jar", "tool.jar", "tool");
+
+    createFileSystem(sandboxHelper);
+
+    Path staged = workDir.getRelative("tool.jar");
+    assertThat(staged.isSymbolicLink()).isFalse();
+    assertThat(staged.stat().getNodeId())
+        .isEqualTo(execRoot.getRelative("tool.jar").stat().getNodeId());
+  }
+
+  @Test
+  public void withoutSymlinks_hardLinkFails_fallsBackToSymlink() throws Exception {
+    setUpTestDirs(new NoSymlinksFileSystem(/* hardLinksFail= */ true));
+    SandboxHelper sandboxHelper =
+        new SandboxHelper(execRoot, workDir).addAndCreateInputFile("tool.jar", "tool.jar", "tool");
+
+    createFileSystem(sandboxHelper);
+
+    // On Windows, the file system emulates the symlink with a copy.
+    assertThat(workDir.getRelative("tool.jar").readSymbolicLink())
+        .isEqualTo(execRoot.getRelative("tool.jar").asFragment());
+  }
+
+  @Test
+  public void withoutSymlinks_directoryInput_staysSymlink() throws Exception {
+    setUpTestDirs(new NoSymlinksFileSystem(/* hardLinksFail= */ false));
+    execRoot.getRelative("srcdir").createDirectory();
+    SandboxHelper sandboxHelper = new SandboxHelper(execRoot, workDir).addInputFile("dir", "srcdir");
+
+    createFileSystem(sandboxHelper);
+
+    assertThat(workDir.getRelative("dir").readSymbolicLink())
+        .isEqualTo(execRoot.getRelative("srcdir").asFragment());
+  }
+
+  @Test
+  public void withSymlinks_symlinksInputFiles() throws Exception {
+    SandboxHelper sandboxHelper =
+        new SandboxHelper(execRoot, workDir).addAndCreateInputFile("tool.jar", "tool.jar", "tool");
+
+    createFileSystem(sandboxHelper);
+
+    assertThat(workDir.getRelative("tool.jar").readSymbolicLink())
+        .isEqualTo(execRoot.getRelative("tool.jar").asFragment());
+  }
+
+  private void createFileSystem(SandboxHelper sandboxHelper) throws Exception {
+    new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false)
+        .createFileSystem(
+            sandboxHelper.getWorkerFiles(),
+            sandboxHelper.getSandboxInputs(),
+            sandboxHelper.getSandboxOutputs(),
+            new SynchronousTreeDeleter());
+  }
+
+  /** Like Windows without symlink support, where symlinks to files are emulated with copies. */
+  private static final class NoSymlinksFileSystem extends InMemoryFileSystem {
+    private final boolean hardLinksFail;
+
+    NoSymlinksFileSystem(boolean hardLinksFail) {
+      super(DigestHashFunction.SHA256);
+      this.hardLinksFail = hardLinksFail;
+    }
+
+    @Override
+    public boolean supportsSymbolicLinksNatively(PathFragment path) {
+      return false;
+    }
+
+    @Override
+    public void createFSDependentHardLink(PathFragment linkPath, PathFragment originalPath)
+        throws IOException {
+      if (hardLinksFail) {
+        // Like NTFS for a file that already has 1023 links.
+        throw new IOException(linkPath + " (Too many links)");
+      }
+      super.createFSDependentHardLink(linkPath, originalPath);
+    }
   }
 }
