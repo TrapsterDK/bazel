@@ -44,6 +44,9 @@ Cherry-picked as they are; drop each once a release carries it.
 - Replace the tree artifact directory when reusing a deduplicated spawn's outputs (#33412).
 - Root the real paths of cached repo files at their repo contents cache entry (#32391) and keep
   them stable (#32446).
+- Don't reload packages whose BUILD and .bzl files were rewritten unchanged (#31563), with the
+  computed file digest cache it needs set up for every command (#32887, f09cb507af) and its larger
+  default size (#32975). The tests of #32446 rely on it.
 - Expand registered toolchains once instead of per configuration (#31592).
 - Deflake the upload cancellation tests of RemoteTests (#31283, 932dc25974).
 - Make `repository_ctx.watch()` and `module_ctx.watch()` variadic (#32831, picked for 10.0.0 as
@@ -117,7 +120,8 @@ One commit per PR, its head adapted to 10.0.0rc4 where needed.
 - Remote repo contents cache: don't open a repo file while it is moved into place (Windows).
 - Include path mapping in the key of the action that writes args to a file.
 - Fetch a repo again when the remote cache has lost its files: commands end with the exit code for
-  lost remote files, so the retry fetches the repo again.
+  lost remote files, so the retry fetches the repo again. This covers reading a file and
+  materializing a repo for `ctx.path`.
 - Keep unmeasurable workers alive on Windows instead of taking them for dead.
 - Resolve symlinks into in-memory repos when reading external repos.
 - Deduplicate path mapped spawns also when results don't reach the cache or there is no cache.
