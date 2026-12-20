@@ -23,17 +23,17 @@ import static org.mockito.Mockito.when;
 import build.bazel.remote.execution.v2.ActionResult;
 import build.bazel.remote.execution.v2.Digest;
 import com.google.common.collect.Iterables;
-import com.google.common.eventbus.EventBus;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
+import com.google.devtools.build.lib.events.EventBusEventHandler;
 import com.google.devtools.build.lib.events.EventKind;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.events.StoredEventHandler;
+import com.google.devtools.build.lib.remote.common.ActionKey;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
-import com.google.devtools.build.lib.remote.common.RemoteCacheClient.ActionKey;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.remote.util.InMemoryCacheClient;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
@@ -49,6 +49,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.annotation.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -62,7 +63,7 @@ public final class RemoteRepoContentsCacheImplTest {
   /** A remote cache that fails every request with the given status and counts the requests. */
   private static final class FailingCacheClient extends InMemoryCacheClient {
     private final AtomicInteger requests = new AtomicInteger();
-    private volatile Status.Code failure;
+    @Nullable private volatile Status.Code failure;
 
     @Override
     public ListenableFuture<ActionResult> downloadActionResult(
@@ -98,6 +99,8 @@ public final class RemoteRepoContentsCacheImplTest {
 
   @Before
   public void setUp() throws Exception {
+    env = mock(SkyFunction.Environment.class);
+    when(env.getListener()).thenReturn(events);
     var nativeFs = new InMemoryFileSystem(DigestHashFunction.SHA256);
     overlay = new RemoteExternalOverlayFileSystem(EXTERNAL_ROOT, nativeFs);
     var cache = new InMemoryCombinedCache(cacheClient, digestUtil);
@@ -123,10 +126,7 @@ public final class RemoteRepoContentsCacheImplTest {
             "command",
             /* acceptCached= */ true,
             /* uploadLocalResults= */ true,
-            /* verboseFailures= */ false,
-            /* canFindMissingBlobs= */ true);
-    env = mock(SkyFunction.Environment.class);
-    when(env.getListener()).thenReturn(events);
+            /* verboseFailures= */ false);
   }
 
   @After
