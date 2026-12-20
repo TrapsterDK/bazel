@@ -131,7 +131,11 @@ One commit per PR, its head adapted to 10.0.0rc4 where needed.
   round (devhusdk/bazel#119, events fix devhusdk/bazel#121). Not to be filed: bazelbuild/bazel#33354
   from another author parses them in one Skyframe evaluation, and #33661 keeps that rejecting flags
   from packages with errors. #33354 doesn't apply to 10.0.0rc4, which still has scoped flags; take
-  it instead of this once the base has it.
+  it instead of this once the base has it. On GitHub runners (devhusdk/bazel run 50688957536, 7
+  interleaved runs, 6 rule sets, `build --nobuild`), cold median wall time is 19.8 s on master,
+  16.0 s with this and 16.2 s with #33354 on Windows, and 8.55 s, 7.41 s and 7.39 s on Linux.
+  Warm: 18.2 s, 15.9 s and 15.2 s on Windows; 8.36 s, 7.06 s and 7.17 s on Linux. This and #33354
+  are within the noise of each other.
 
 ## Dropped on 10.0
 
