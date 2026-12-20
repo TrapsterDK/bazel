@@ -99,6 +99,8 @@ One commit per PR, its head adapted to 10.0.0rc4 where needed.
 - Exclude ignored directories from GlobCache directory and subpackage results (#31832, fixes
   #31831).
 - Key persistent workers on the paths of their tool files (#33642, fixes #33641).
+- Reject Starlark flags from packages with errors in platform `flags` and platform mappings
+  (#33661).
 
 ## Not filed upstream yet
 
@@ -123,7 +125,9 @@ One commit per PR, its head adapted to 10.0.0rc4 where needed.
 - Keep interrupts as interrupts while building shared Merkle subtrees.
 - Load all Starlark flags of a command together, so flags in different repos share one fetch
   round (devhusdk/bazel#119, events fix devhusdk/bazel#121). Not to be filed: bazelbuild/bazel#33354
-  from another author loads them in one Skyframe evaluation; drop this when that lands.
+  from another author parses them in one Skyframe evaluation, and #33661 keeps that rejecting flags
+  from packages with errors. #33354 doesn't apply to 10.0.0rc4, which still has scoped flags; take
+  it instead of this once the base has it.
 
 ## Dropped on 10.0
 
