@@ -121,7 +121,6 @@ One commit per PR, its head adapted to 10.0.0rc4 where needed.
 - Deduplicate path mapped spawns also when results don't reach the cache or there is no cache.
 - Don't chmod another directory through a tree artifact's root symlink.
 - Keep interrupts as interrupts while building shared Merkle subtrees.
-- Load BUILD files of in-memory repos without holding a Skyframe thread (devhusdk/bazel#118).
 - Load all Starlark flags of a command together, so flags in different repos share one fetch
   round (devhusdk/bazel#119, events fix devhusdk/bazel#121). Not to be filed: bazelbuild/bazel#33354
   from another author loads them in one Skyframe evaluation; drop this when that lands.
