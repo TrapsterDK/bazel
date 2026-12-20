@@ -61,7 +61,6 @@ import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.FileStateType;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.LostInputsExecException;
-import com.google.devtools.build.lib.actions.MissingDepExecException;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.actions.RunfilesArtifactValue;
 import com.google.devtools.build.lib.actions.Spawn;
@@ -540,7 +539,7 @@ public final class MerkleTreeComputer {
       if (!(inputs.get(i) instanceof Artifact artifact) || !artifact.isSourceArtifact()) {
         return null;
       }
-      FileArtifactValue metadata = getInputMetadata(metadataProvider, artifact);
+      FileArtifactValue metadata = metadataProvider.getInputMetadata(artifact);
       if (metadata == null
           || metadata.getType() != FileStateType.REGULAR_FILE
           || metadata.getDigest() == null) {
@@ -698,7 +697,7 @@ public final class MerkleTreeComputer {
       ArtifactPathResolver artifactPathResolver,
       @Nullable RemoteActionExecutionContext remoteActionExecutionContext,
       BlobPolicy blobPolicy)
-      throws IOException, InterruptedException {
+      throws IOException {
     var sourceArtifactMetadata = new SourceArtifactMetadata(sortedInputs.size());
     return transform(
         precomputeSubTrees(
@@ -857,7 +856,7 @@ public final class MerkleTreeComputer {
         case UnresolvedSymlinkArtifact symlink -> {
           var metadata =
               checkNotNull(
-                  getInputMetadata(metadataProvider, symlink), "missing metadata: %s", symlink);
+                  metadataProvider.getInputMetadata(symlink), "missing metadata: %s", symlink);
           var builder =
               currentDirectory
                   .addSymlinksBuilder()
@@ -873,7 +872,7 @@ public final class MerkleTreeComputer {
           if (metadata == null) {
             metadata =
                 checkNotNull(
-                    getInputMetadata(metadataProvider, fileOrSourceDirectory),
+                    metadataProvider.getInputMetadata(fileOrSourceDirectory),
                     "missing metadata: %s",
                     fileOrSourceDirectory);
           }
@@ -969,7 +968,7 @@ public final class MerkleTreeComputer {
           ArtifactPathResolver artifactPathResolver,
           RemoteActionExecutionContext remoteActionExecutionContext,
           BlobPolicy blobPolicy)
-          throws IOException, InterruptedException {
+          throws IOException {
     var subTreeFutures =
         new ArrayList<
             ListenableFuture<
@@ -1014,7 +1013,7 @@ public final class MerkleTreeComputer {
       ArtifactPathResolver artifactPathResolver,
       @Nullable RemoteActionExecutionContext remoteActionExecutionContext,
       BlobPolicy blobPolicy)
-      throws IOException, InterruptedException {
+      throws IOException {
     return switch (input) {
       case Artifact artifact when artifact.isTreeArtifact() ->
           computeForTreeArtifactIfAbsent(
@@ -1038,7 +1037,7 @@ public final class MerkleTreeComputer {
       case Artifact artifact when artifact.isSourceArtifact() -> {
         var metadata =
             checkNotNull(
-                getInputMetadata(metadataProvider, artifact), "missing metadata: %s", artifact);
+                metadataProvider.getInputMetadata(artifact), "missing metadata: %s", artifact);
         // Whether a source artifact is a directory is only known from its metadata. Keep the
         // metadata so that the tree doesn't have to be built with a second lookup per source file.
         sourceArtifactMetadata.put(index, metadata);
@@ -1293,25 +1292,6 @@ public final class MerkleTreeComputer {
         attributes,
         /* canJoin= */ ongoing -> canJoin(ongoing, attributes),
         buildMerkleTreeTaskSupplier);
-  }
-
-  /**
-   * Like {@link InputMetadataProvider#getInputMetadata}, but propagates interrupts instead of
-   * turning them into an {@link IllegalStateException}.
-   *
-   * <p>A shared subtree computation runs on the thread of the spawn that started it. When that
-   * spawn is cancelled, the interrupt has to reach {@link #computeIfAbsent} as such so that the
-   * computation is finished on the pool for the spawns that joined it, rather than failing them.
-   */
-  @Nullable
-  private static FileArtifactValue getInputMetadata(
-      InputMetadataProvider metadataProvider, ActionInput input)
-      throws IOException, InterruptedException {
-    try {
-      return metadataProvider.getInputMetadataChecked(input);
-    } catch (MissingDepExecException e) {
-      throw new IllegalStateException(e);
-    }
   }
 
   private static <T> T getFromFuture(Future<T> future) throws IOException, InterruptedException {
