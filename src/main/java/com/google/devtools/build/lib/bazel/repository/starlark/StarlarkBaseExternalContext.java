@@ -230,8 +230,6 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
     // working directory during deletion, which would cause an error.
     executorService.close();
 
-    // Commands that the evaluation executed may have outlived it, e.g. in the background.
-    notifyModifiedByOtherProcess(workingDirectory);
     if (shouldDeleteWorkingDirectoryOnClose(wasSuccessful)) {
       // On Windows, an executable that just ran from the working directory can stay locked for a
       // moment after its process exited, so a single delete attempt can fail.
@@ -2347,21 +2345,6 @@ Strip the given number of leading components from file paths on extraction. Only
           .setTimeout(timeoutMillis)
           .setQuiet(quiet)
           .execute();
-    } finally {
-      notifyModifiedByOtherProcess(workingDirectory);
-      if (!workingDirectoryPath.equals(workingDirectory)) {
-        notifyModifiedByOtherProcess(workingDirectoryPath);
-      }
-    }
-  }
-
-  /**
-   * Tells a file system that keeps repos in memory that a process may have changed the files below
-   * the given directory, which it otherwise only sees changing through itself.
-   */
-  private static void notifyModifiedByOtherProcess(Path dir) {
-    if (dir.getFileSystem() instanceof LazyMaterializer lazyMaterializer) {
-      lazyMaterializer.notifyModifiedByOtherProcess(dir.asFragment());
     }
   }
 
