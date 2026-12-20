@@ -105,28 +105,48 @@ One commit per PR, its head adapted to 10.0.0rc4 where needed.
 - Reject Starlark flags from packages with errors in platform `flags` and platform mappings
   (#33661).
 
-## Not filed upstream yet
+## Fork patches
+
+The fork's own commits. Those filed upstream stay as they are here until their PR merges; the PR
+heads target master and can differ.
+
+Filed upstream:
+
+- Drop stale remote metadata when an action rewrites an output locally after its spawn (#33662,
+  issue #33660).
+- Install base GC collects `<md5>.tmp.*` extractions that a killed client left behind (#33659,
+  issue #33658).
+- Release idle workers when an action's outputs can't be deleted (Windows) (#33730, issue #33729).
+- Remote repo contents cache: don't open a repo file while it is moved into place (Windows)
+  (#33664, issue #33663).
+- Include path mapping in the key of the action that writes args to a file (#33657, issue
+  #33656).
+- Keep unmeasurable workers alive on Windows instead of taking them for dead (#33722, issue
+  #33721). Complements #31724, which covers a missing `ps`. On windows-latest runners
+  (TrapsterDK run 50640413797, 10 runs, 80 `java_library` targets), median wall time is 39.4 s on
+  master and 34.6 s with this for a clean build, and 19.4 s and 14.0 s for an incremental one.
+- Deduplicate path mapped spawns also when results don't reach the cache or there is no cache
+  (#33652).
+- Don't chmod another directory through a tree artifact's root symlink (#33655, fixes #33343).
+
+Not to be filed:
 
 - Every remote call of the remote repo contents cache fails after `--remote_timeout`, even if it
-  is stuck outside a gRPC call; the repo is then fetched and the remote repo contents cache is
-  skipped for the rest of the command.
-- Drop stale remote metadata when an action rewrites an output locally after its spawn.
+  is stuck outside a gRPC call. On master the gRPC deadline already bounds these calls.
 - Wait for materializations that outlive their callers before deleting a repo, so a refetch
-  doesn't fail with "Directory not empty".
-- Install base GC collects `<md5>.tmp.*` extractions that a killed client left behind.
+  doesn't fail with "Directory not empty". No realistic window for this on master.
 - Key the remote, disk and action caches on whether symlinks are emulated with copies (Windows
-  without `--windows_enable_symlinks`).
-- Release idle workers when an action's outputs can't be deleted (Windows).
-- Remote repo contents cache: don't open a repo file while it is moved into place (Windows).
-- Include path mapping in the key of the action that writes args to a file.
+  without `--windows_enable_symlinks`). Only matters if both modes share one cache.
 - Fetch a repo again when the remote cache has lost its files: commands end with the exit code for
   lost remote files, so the retry fetches the repo again. This covers reading a file and
-  materializing a repo for `ctx.path`.
-- Keep unmeasurable workers alive on Windows instead of taking them for dead.
-- Resolve symlinks into in-memory repos when reading external repos.
-- Deduplicate path mapped spawns also when results don't reach the cache or there is no cache.
-- Don't chmod another directory through a tree artifact's root symlink.
-- Keep interrupts as interrupts while building shared Merkle subtrees.
+  materializing a repo for `ctx.path`. Duplicates #30451 and #31452 (#30218).
+- Resolve symlinks into in-memory repos when reading external repos. #31497 fixes the same bug
+  (#32346). A smaller alternative that materializes the targets of an up-to-date repo's symlinks
+  when its marker is checked wasn't filed either.
+- Keep interrupts as interrupts while building shared Merkle subtrees. On master the
+  TaskDeduplicator only cancels a computation once all its callers have cancelled (#30516).
+  Unrelated: master's `MerkleTreeComputerTest.testSubtreeComputationCancelled` hung in 2 of 50
+  runs.
 - Load all Starlark flags of a command together, so flags in different repos share one fetch
   round (devhusdk/bazel#119, events fix devhusdk/bazel#121). Not to be filed: bazelbuild/bazel#33354
   from another author parses them in one Skyframe evaluation, and #33661 keeps that rejecting flags
@@ -136,6 +156,11 @@ One commit per PR, its head adapted to 10.0.0rc4 where needed.
   16.0 s with this and 16.2 s with #33354 on Windows, and 8.55 s, 7.41 s and 7.39 s on Linux.
   Warm: 18.2 s, 15.9 s and 15.2 s on Windows; 8.36 s, 7.06 s and 7.17 s on Linux. This and #33354
   are within the noise of each other.
+- Windows worker sandbox hard links (dropped above, not to be filed either). On windows-latest
+  runners (TrapsterDK run 50638889985) they cut peak disk from 2140 MB to 277 MB but left wall
+  time unchanged (55.0 s and 54.0 s clean, 40.9 s and 40.4 s incremental). A no-op build rose
+  from 0.23-0.68 s to 0.57-1.09 s, because hard links change the ChangeTime of the inputs and
+  164 actions recheck them. They also drop the isolation of copies and lock the jars.
 
 ## Dropped on 10.0
 
