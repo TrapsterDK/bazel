@@ -142,9 +142,27 @@ Filed upstream:
   #33721). Complements #31724, which covers a missing `ps`. On windows-latest runners
   (TrapsterDK run 50640413797, 10 runs, 80 `java_library` targets), median wall time is 39.4 s on
   master and 34.6 s with this for a clean build, and 19.4 s and 14.0 s for an incremental one.
+  With the PR's second commit, a sandboxed worker that served an earlier request and whose sandbox
+  can't be prepared, because it holds a file of that request open (another JDK's `jrt-fs.jar`),
+  is replaced and the request runs in another worker, at most once per action. Without it,
+  keeping workers alive exposes #33112 (every later request to that worker fails with
+  PREPARE_FAILURE).
 - Deduplicate path mapped spawns also when results don't reach the cache or there is no cache
   (#33652).
 - Don't chmod another directory through a tree artifact's root symlink (#33655, fixes #33343).
+- Say which path is missing when copying in place of a Windows symlink fails (#33739, issue
+  #33737): the source, the link's parent directory, or a parent that is a file.
+- Compact execution log: walk a directory on the thread that logs the spawn (issue #33738;
+  upstream PR follows the GitHub-runner A/B). The walks of all spawns shared one pool of one
+  thread per CPU, and each waited for that pool to go quiet, so a spawn waited for every other
+  spawn's walk: on a loaded Windows runner (rules_dx run 50688752777), `logSpawn` took 85 s at
+  p50 and 400 s at most. Pool threads now only help the walking thread. Locally, with 4 busy
+  CPUs, `logSpawn` p90 fell from 6.6 s to 0.6 s. Replaces #33740 (lock-free entry hand-off),
+  which measured no gain (devhusdk/bazel run 50706161956).
+- Hold no zstd buffers in a compressed download between writes (#33750, issue #33749). Every
+  in-flight compressed ByteStream read held a 128 KiB input buffer: 1.69 GB in 12,863 buffers in
+  a rules_dx nested server. In a local A/B with 60,000 small cache hits, the largest heap after a
+  GC fell from 6.5 GiB to 0.65 GiB.
 
 Kept until the base has the upstream fix, which needs master code that 10.0.0rc4 lacks:
 
