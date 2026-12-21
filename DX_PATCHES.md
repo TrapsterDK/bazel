@@ -51,6 +51,8 @@ Cherry-picked as they are; drop each once a release carries it.
 - Deflake the upload cancellation tests of RemoteTests (#31283, 932dc25974).
 - Make `repository_ctx.watch()` and `module_ctx.watch()` variadic (#32831, picked for 10.0.0 as
   #33117 after rc4).
+- Parse `info` options with the main repository mapping when needed (#31609, picked for 10.0.0 as
+  #32943 after rc4).
 
 ## Open upstream PRs
 
