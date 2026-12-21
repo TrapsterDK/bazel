@@ -109,6 +109,18 @@ One commit per PR, its head adapted to 10.0.0rc4 where needed.
   (#33661).
 - Follow symlinks from native repos into cached repos in the overlay (#31497, fixes #32346), on
   the 10.0.0rc4 `hasExactSymlinkTarget` API.
+- Wait for materializations that outlive their callers before deleting a repo (#33734, fixes
+  #33733). Without it, refetching a repo can fail with "Directory not empty".
+- Fix modification times for standalone gzip extraction (#32327). Without it, extracting taplo's
+  `.gz` fails with "Invalid argument".
+- Replace the hardcoded `-g0` of the exec transition with toolchain features (#29048, fixes #13308
+  and #24545). Toolchains that don't take `-g0` (clang-cl) or set debug info themselves are no
+  longer overridden; rules_cc 0.2.30 and later add `-g0` in exec configurations through its
+  `exec_cfg` feature. Replaces the fork's patch that left out `-g0`;
+  `CppSysrootTest.testExecCoptsAreTheHostCopts` is the fork's test for it.
+- Key configurations by the platform an alias in `--platforms` points to (#33736, fixes #33735),
+  so an alias and its platform no longer get conflicting configurations with one output
+  directory. Replaces the fork's `--experimental_resolve_platform_aliases`, by default.
 
 ## Fork patches
 
@@ -160,8 +172,6 @@ Dropped in dx6, with what replaces them:
   (TaskDeduplicator), which rc4 has.
 - Bound every remote repo contents cache call by `--remote_timeout`: covered by the gRPC deadline
   of #29912, which rc4 has.
-- Wait for materializations that outlive their callers before deleting a repo: dropped without a
-  replacement. Its two tests fail without it, so the "Directory not empty" refetch race is back.
 - Key the caches on whether Windows symlinks are emulated with copies: dropped. Caches key inputs
   by contents, not by how they are staged (sandboxed and local spawns on Linux share keys too),
   cache hits recreate symlinks in the reader's own mode, and no failure was seen.
@@ -189,9 +199,8 @@ Carried on 9.4.0-dxN, not here:
   `--experimental_static_exec_baseline` (#33184), `--shell_executable_target` (#33403),
   transitions on `--experimental_generate_llvm_lcov`, `--experimental_use_llvm_covmap` and
   `--experimental_strict_java_deps` (general version: #33253),
-  `--experimental_exclude_xcode_from_exec_config`, `--experimental_resolve_platform_aliases`,
-  no `-g0` in the exec transition, `--experimental_repo_contents_cache_read_only` and shared
-  identical entries (#33528), `--repo_contents_cache_gc_keep_recent` and
+  `--experimental_exclude_xcode_from_exec_config`, `--experimental_repo_contents_cache_read_only`
+  and shared identical entries (#33528), `--repo_contents_cache_gc_keep_recent` and
   `--repo_contents_cache_gc_min_free_space`, holding entry locks only during commands, the
   low-local-priority queue and local resource reservation, the remote cache recheck after a long
   wait, refusing cached downloads, the disk cache write limit, the remote repo contents cache
