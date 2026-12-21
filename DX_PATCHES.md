@@ -142,9 +142,21 @@ Filed upstream:
   #33721). Complements #31724, which covers a missing `ps`. On windows-latest runners
   (TrapsterDK run 50640413797, 10 runs, 80 `java_library` targets), median wall time is 39.4 s on
   master and 34.6 s with this for a clean build, and 19.4 s and 14.0 s for an incremental one.
+  With the PR's second commit, a sandboxed worker that served an earlier request and whose sandbox
+  can't be prepared, because it holds a file of that request open (another JDK's `jrt-fs.jar`),
+  is replaced and the request runs in another worker, at most once per action. Without it,
+  keeping workers alive exposes #33112 (every later request to that worker fails with
+  PREPARE_FAILURE).
 - Deduplicate path mapped spawns also when results don't reach the cache or there is no cache
   (#33652).
 - Don't chmod another directory through a tree artifact's root symlink (#33655, fixes #33343).
+- Compact execution log: hand entries over without a lock (#33740, issue #33738). Entries get
+  IDs from an atomic counter and go to a lock-free queue; the writer thread keeps IDs consecutive.
+  On a loaded Windows runner (rules_dx run 50688752777, about 4,000 concurrent actions),
+  `logSpawn` took 85 s at p50, 320 s at p90 and 400 s at most behind the global lock that #32637
+  left in `writeEntryWithNewId`. The GitHub-runner A/B is devhusdk/bazel run 50706161956.
+- Say which path is missing when copying in place of a Windows symlink fails (#33739, issue
+  #33737): the source, the link's parent directory, or a parent that is a file.
 
 Kept until the base has the upstream fix, which needs master code that 10.0.0rc4 lacks:
 
