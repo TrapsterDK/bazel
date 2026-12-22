@@ -44,8 +44,11 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Random;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -1221,6 +1224,34 @@ public final class LocalRepoContentsCacheTest {
 
     assertThat(repo.exists()).isFalse();
     assertTrashIsEmpty(root(cachePath));
+  }
+
+  @Test
+  public void gc_sortsEntriesThatOtherServersTouchMeanwhile() throws Exception {
+    // With this seed, sorting by mtimes that are read for each comparison throws.
+    var random = new Random(29);
+    long now = TimeUnit.MILLISECONDS.toNanos(System.currentTimeMillis());
+    var cachePath =
+        TestUtils.createUniqueTmpDir(
+            new JavaIoFileSystem(DigestHashFunction.SHA256) {
+              @Override
+              public long getLastModifiedTimeNanos(PathFragment path, boolean followSymlinks)
+                  throws IOException {
+                return path.getBaseName().endsWith(LocalRepoContentsCache.RECORDED_INPUTS_SUFFIX)
+                    ? now - random.nextInt(1000)
+                    : super.getLastModifiedTimeNanos(path, followSymlinks);
+              }
+            });
+    var repos = new ArrayList<Path>();
+    for (int i = 0; i < 100; i++) {
+      repos.add(addRepo(cachePath, "hash", "repo" + i));
+    }
+
+    newCache(cachePath).createGcIdleTask(Duration.ofDays(1), Duration.ZERO).run();
+
+    for (Path repo : repos) {
+      assertThat(repo.exists()).isTrue();
+    }
   }
 
   @Test
