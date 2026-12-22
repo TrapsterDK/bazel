@@ -366,6 +366,58 @@ public final class LocalRepoContentsCacheTest {
   }
 
   @Test
+  public void gc_deletesTheTrashOfAnInterruptedGcFirst() throws Exception {
+    Path cachePath =
+        TestUtils.createUniqueTmpDir(
+            new JavaIoFileSystem(DigestHashFunction.SHA256) {
+              @Override
+              public void renameTo(PathFragment sourcePath, PathFragment targetPath)
+                  throws IOException {
+                super.renameTo(sourcePath, targetPath);
+                // As a new command does while garbage collection runs.
+                Thread.currentThread().interrupt();
+              }
+            });
+    Path trash = root(cachePath).getChild(LocalRepoContentsCache.TRASH_PATH);
+    var cache = newCache(cachePath);
+    addRepo(cachePath, "a", "repo");
+    assertThrows(InterruptedException.class, () -> runGc(cache));
+    assertThat(trash.getDirectoryEntries()).hasSize(1);
+    Path trashedByFirstGc = trash.getDirectoryEntries().iterator().next();
+
+    addRepo(cachePath, "b", "repo");
+    assertThrows(InterruptedException.class, () -> runGc(cache));
+
+    assertThat(trashedByFirstGc.exists()).isFalse();
+  }
+
+  @Test
+  public void gc_deletesAndMovesNothingThroughATrashThatIsASymlink() throws Exception {
+    // Creating symlinks to directories needs a privilege on Windows.
+    assumeFalse(OS.getCurrent() == OS.WINDOWS);
+    var cachePath = newCachePath();
+    Path repo = addRepo(cachePath, "first", "repo");
+    Path oldRepo = cachePath.getChild(hash('a')).getChild(uuidOf("old"));
+    oldRepo.createDirectoryAndParents();
+    oldRepo.setLastModifiedTimeNanos(1);
+    var outside = TestUtils.createUniqueTmpDir(cachePath.getFileSystem());
+    var files = ImmutableList.of(outside.getChild("file"), outside.getChild("gc-file"));
+    for (Path file : files) {
+      FileSystemUtils.writeContentAsLatin1(file, "data");
+      file.setLastModifiedTimeNanos(1);
+    }
+    for (Path parent : ImmutableList.of(cachePath, root(cachePath))) {
+      parent.getChild(LocalRepoContentsCache.TRASH_PATH).createSymbolicLink(outside);
+    }
+
+    newCache(cachePath).createGcIdleTask(Duration.ofDays(14), 1, Duration.ZERO).run();
+
+    assertThat(outside.getDirectoryEntries()).containsExactlyElementsIn(files);
+    assertThat(repo.exists()).isTrue();
+    assertThat(oldRepo.exists()).isTrue();
+  }
+
+  @Test
   public void gc_releasesLockBetweenEntries() throws Exception {
     var tmp = TestUtils.createUniqueTmpDir(null).asFragment();
     var entriesRoot = tmp.getRelative(LocalRepoContentsCache.LAYOUT_DIR);

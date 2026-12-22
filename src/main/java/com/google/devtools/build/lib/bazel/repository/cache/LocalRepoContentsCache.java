@@ -18,6 +18,7 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.util.Comparator.comparingLong;
+import static java.util.concurrent.TimeUnit.HOURS;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
@@ -112,9 +113,9 @@ public final class LocalRepoContentsCache {
    * <p>Since deleting entire directories could take a bit of time, we create a trash directory
    * where we move the garbage directories to (which should be very fast). Then we can delete this
    * trash directory altogether at the end. This makes the GC process safe against being interrupted
-   * in the middle (any undeleted trash will get deleted by the next GC). Also be sure to name this
-   * trashDir something that couldn't ever be a predeclared inputs hash (starting with an underscore
-   * should suffice).
+   * in the middle (any undeleted trash is the first thing the next GC deletes). Also be sure to
+   * name this trashDir something that couldn't ever be a predeclared inputs hash (starting with an
+   * underscore should suffice).
    */
   public static final String TRASH_PATH = "_trash";
 
@@ -663,7 +664,15 @@ public final class LocalRepoContentsCache {
     root.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
     Instant now = Instant.ofEpochSecond(0, root.getLastModifiedTimeNanos());
     Instant cutoff = maxAge.isZero() ? Instant.MIN : now.minus(maxAge);
+    Instant stagedMarkerCutoff = now.minus(STAGED_MARKER_MAX_AGE);
     Path trashDir = ensureTrashDir();
+    if (!isOwnDirectory(trashDir)) {
+      return;
+    }
+    // Going through all entries can take minutes on a busy machine, and a new command interrupts it.
+    // Delete what an interrupted run moved to the trash first, so that a server that is never idle
+    // for long enough to finish still frees disk space.
+    deleteTrash(trashDir, stagedMarkerCutoff);
     var leases = new LeaseReader(root.getChild(LEASES_PATH));
     Instant orphanCutoff = now.minus(ORPHAN_MIN_AGE);
 
@@ -716,7 +725,7 @@ public final class LocalRepoContentsCache {
     if (maxSize > 0 && !leasesUnreadable) {
       collectLeastRecentlyUsed(maxSize, leases, trashDir);
     }
-    deleteTrash(trashDir, now.minus(STAGED_MARKER_MAX_AGE));
+    deleteTrash(trashDir, stagedMarkerCutoff);
     collectOldLayout(cutoff, orphanCutoff);
   }
 
@@ -927,6 +936,20 @@ public final class LocalRepoContentsCache {
   }
 
   /**
+   * Returns whether garbage collection may move files to and delete files from a directory of the
+   * cache, or creates it as it doesn't exist. If it is a symlink, what is in it may be someone
+   * else's, and moving entries there may not free any space in the cache.
+   */
+  private static boolean isOwnDirectory(Path dir) throws IOException {
+    if (!dir.exists(Symlinks.NOFOLLOW) || dir.isDirectory(Symlinks.NOFOLLOW)) {
+      return true;
+    }
+    logger.atWarning().atMostEvery(1, HOURS).log(
+        "Not collecting repo contents cache entries, since %s isn't a directory", dir);
+    return false;
+  }
+
+  /**
    * Deletes the entries of the layout older Bazel versions use, next to {@link #LAYOUT_DIR}, by
    * age, and their contents directories without recorded inputs. As they do, it holds the old
    * cache-wide lock exclusively, which their commands hold shared from start to end.
@@ -944,6 +967,9 @@ public final class LocalRepoContentsCache {
     }
     Path oldLock = path.getChild(LOCK_PATH);
     Path oldTrash = path.getChild(TRASH_PATH);
+    if (!isOwnDirectory(oldTrash)) {
+      return;
+    }
     for (String name : oldEntryDirs) {
       if (name.equals(TRASH_PATH)) {
         continue;
