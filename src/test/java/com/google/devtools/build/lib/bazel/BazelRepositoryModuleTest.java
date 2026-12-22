@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.bazel;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.util.io.CommandExtensionReporter.NO_OP_COMMAND_EXTENSION_REPORTER;
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
@@ -163,6 +164,33 @@ public final class BazelRepositoryModuleTest {
     return new CandidateRepo(recordedInputs, contentsDir);
   }
 
+  /** Runs a command in which the repo {@code repo} is a hit in the repo contents cache. */
+  private void runCommandThatLinks(
+      CandidateRepo entry, Class<? extends BlazeCommand> commandClass) throws Exception {
+    module.beforeCommand(initCommand(commandClass, cacheOption()));
+    var cache = module.getRepoContentsCache();
+    assertThat(cache.useEntry(entry)).isTrue();
+    cache.recordHit("repo", entry);
+    module.afterCommand();
+  }
+
+  private ImmutableList<String> leasedEntries() throws IOException {
+    var leased = ImmutableList.<String>builder();
+    for (Path file :
+        cachePath
+            .getRelative(LocalRepoContentsCache.LAYOUT_DIR)
+            .getChild(LocalRepoContentsCache.LEASES_PATH)
+            .getDirectoryEntries()) {
+      if (file.getBaseName().endsWith(".entries")) {
+        FileSystemUtils.readContent(file, ISO_8859_1)
+            .lines()
+            .filter(line -> !line.isEmpty())
+            .forEach(leased::add);
+      }
+    }
+    return leased.build();
+  }
+
   @Test
   public void fullDisk_repoContentsCacheStillFreesSpace() throws Exception {
     var entry = addEntry();
@@ -183,5 +211,21 @@ public final class BazelRepositoryModuleTest {
     assertThat(freeSpaceTasks).hasSize(1);
     freeSpaceTasks.get(0).run();
     assertThat(entry.contentsDir().exists()).isFalse();
+  }
+
+  @Test
+  public void disabledRepoContentsCache_leasesTheEntriesLinkedInEarlierCommands()
+      throws Exception {
+    var entry = addEntry();
+    runCommandThatLinks(entry, BuildCommand.class);
+    assertThat(leasedEntries()).isEmpty();
+
+    module.beforeCommand(initCommand(BuildCommand.class, "--repo_contents_cache="));
+
+    assertThat(module.getRepoContentsCache().isEnabled()).isFalse();
+    assertThat(leasedEntries())
+        .containsExactly(ENTRY_HASH + "/" + entry.contentsDir().getBaseName());
+    module.afterCommand();
+    assertThat(leasedEntries()).isEmpty();
   }
 }

@@ -73,6 +73,7 @@ import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.Lockfile
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.RepositoryOverride;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.RequireRepoExtensionMetadataMode;
 import com.google.devtools.build.lib.bazel.repository.RepositoryUtils;
+import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache;
 import com.google.devtools.build.lib.bazel.repository.cache.RepositoryCache;
 import com.google.devtools.build.lib.bazel.repository.downloader.DownloadManager;
 import com.google.devtools.build.lib.bazel.repository.downloader.UrlRewriter;
@@ -277,6 +278,11 @@ public class BazelRepositoryModule extends BlazeModule {
     credentialModule = Preconditions.checkNotNull(runtime.getBlazeModule(CredentialModule.class));
   }
 
+  @VisibleForTesting
+  LocalRepoContentsCache getRepoContentsCache() {
+    return repositoryCache.getRepoContentsCache();
+  }
+
   public HiddenLockfileCache getHiddenLockfileCache() {
     return hiddenLockfileCache;
   }
@@ -416,13 +422,13 @@ public class BazelRepositoryModule extends BlazeModule {
                     .formatted(repoContentsCachePath, env.getWorkspace()),
                 Code.BAD_REPO_CONTENTS_CACHE));
       }
+      long minFreeSpace = repoOptions.getRepoContentsCacheGcMinFreeSpace();
+      repositoryCache
+          .getRepoContentsCache()
+          .setMeasureNewEntries(
+              repoOptions.getRepoContentsCacheGcMaxSize() > 0 || minFreeSpace > 0);
+      // Before startCommand, which fails on a full disk: these tasks are what frees space then.
       if (repositoryCache.getRepoContentsCache().isEnabled()) {
-        long minFreeSpace = repoOptions.getRepoContentsCacheGcMinFreeSpace();
-        repositoryCache
-            .getRepoContentsCache()
-            .setMeasureNewEntries(
-                repoOptions.getRepoContentsCacheGcMaxSize() > 0 || minFreeSpace > 0);
-        // Before startCommand, which fails on a full disk: these tasks are what frees space then.
         if (minFreeSpace > 0) {
           String warning = repositoryCache.getRepoContentsCache().freeSpaceWarning(minFreeSpace);
           if (warning != null) {
@@ -438,25 +444,26 @@ public class BazelRepositoryModule extends BlazeModule {
                     repoOptions.getRepoContentsCacheGcMaxAge(),
                     repoOptions.getRepoContentsCacheGcMaxSize(),
                     repoOptions.getRepoContentsCacheGcIdleDelay()));
-        try (SilentCloseable c =
-            Profiler.instance()
-                .profile(ProfilerTask.REPO_CACHE_GC_WAIT, "waiting to acquire repo cache lock")) {
-          repositoryCache.getRepoContentsCache().startCommand();
-        } catch (IOException e) {
-          throw new AbruptExitException(
-              detailedExitCode(
-                  """
-                  Could not acquire lock on the repo contents cache [%s]: %s. Disable the repo \
-                  contents cache with `--repo_contents_cache=`, or specify \
-                  `--repo_contents_cache=<path on a filesystem that supports file locks>`.
-                  """
-                      .formatted(repoContentsCachePath, e.getMessage()),
-                  Code.BAD_REPO_CONTENTS_CACHE),
-              e);
-        } catch (InterruptedException e) {
-          throw InterruptedFailureDetails.abruptExitException(
-              "interrupted while waiting for the lock on the repo contents cache", e);
-        }
+      }
+      // Also if the cache is disabled, since repos may still link into it from earlier commands.
+      try (SilentCloseable c =
+          Profiler.instance()
+              .profile(ProfilerTask.REPO_CACHE_GC_WAIT, "waiting to acquire repo cache lock")) {
+        repositoryCache.getRepoContentsCache().startCommand();
+      } catch (IOException e) {
+        throw new AbruptExitException(
+            detailedExitCode(
+                """
+                Could not acquire lock on the repo contents cache [%s]: %s. Disable the repo \
+                contents cache with `--repo_contents_cache=`, or specify \
+                `--repo_contents_cache=<path on a filesystem that supports file locks>`.
+                """
+                    .formatted(repoContentsCachePath, e.getMessage()),
+                Code.BAD_REPO_CONTENTS_CACHE),
+            e);
+      } catch (InterruptedException e) {
+        throw InterruptedFailureDetails.abruptExitException(
+            "interrupted while waiting for the lock on the repo contents cache", e);
       }
 
       try {
