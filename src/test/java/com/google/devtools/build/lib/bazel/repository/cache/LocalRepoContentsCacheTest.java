@@ -41,6 +41,7 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.JavaIoFileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -50,6 +51,7 @@ import java.util.Collection;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.logging.Handler;
@@ -1629,6 +1631,343 @@ public final class LocalRepoContentsCacheTest {
     assertThat(oldest.get().exists()).isTrue();
     assertThat(middle.exists()).isFalse();
     assertThat(newest.exists()).isTrue();
+  }
+
+  /** Runs the free space check with 500 bytes free, which don't change as entries are deleted. */
+  private static void freeSpace(Path cachePath, long minFreeSpace) throws Exception {
+    var cache = newCache(cachePath);
+    cache.setUsableSpace(path -> 500);
+    cache.createFreeSpaceIdleTask(minFreeSpace).run();
+  }
+
+  @Test
+  public void freeSpace_deletesLeastRecentlyUsedUntilEnoughIsFree() throws Exception {
+    var cachePath = newCachePath();
+    var oldest = addSizedRepo(cachePath, "a", 1000, 100);
+    var middle = addSizedRepo(cachePath, "b", 1000, 200);
+    var newest = addSizedRepo(cachePath, "c", 1000, 300);
+
+    freeSpace(cachePath, 2000);
+
+    assertThat(oldest.exists()).isFalse();
+    assertThat(middle.exists()).isFalse();
+    assertThat(newest.exists()).isTrue();
+    assertTrashIsEmpty(root(cachePath));
+  }
+
+  @Test
+  public void freeSpace_keepsEntriesWhileEnoughIsFree() throws Exception {
+    var cachePath = newCachePath();
+    var repo = addSizedRepo(cachePath, "a", 1000, 100);
+
+    freeSpace(cachePath, 500);
+
+    assertThat(repo.exists()).isTrue();
+  }
+
+  @Test
+  public void freeSpace_keepsLeasedEntriesAndDeletesTheNextOnes() throws Exception {
+    var cachePath = newCachePath();
+    var oldestLeased = addSizedRepo(cachePath, "a", 1000, 100);
+    var middle = addSizedRepo(cachePath, "b", 1000, 200);
+    var newest = addSizedRepo(cachePath, "c", 1000, 300);
+    leases(cachePath).createDirectoryAndParents();
+
+    try (var lease = ExternalFileSystemLock.getExclusive(leases(cachePath).getChild("x.lock"))) {
+      FileSystemUtils.writeContentAsLatin1(
+          leases(cachePath).getChild("x.entries"), id("a", "repo") + "\n");
+      freeSpace(cachePath, 1000);
+    }
+
+    assertThat(oldestLeased.exists()).isTrue();
+    assertThat(middle.exists()).isFalse();
+    assertThat(newest.exists()).isTrue();
+  }
+
+  @Test
+  public void freeSpace_deletesTheTrashBeforeAnyEntry() throws Exception {
+    var cachePath = newCachePath();
+    var repo = addSizedRepo(cachePath, "a", 1000, 100);
+    var trashed =
+        root(cachePath).getRelative(LocalRepoContentsCache.TRASH_PATH).getChild("gc-interrupted");
+    addContents(trashed, /* readOnly= */ false);
+    var cache = newCache(cachePath);
+    cache.setUsableSpace(path -> trashed.exists() ? 0 : 1000);
+
+    cache.createFreeSpaceIdleTask(1000).run();
+
+    assertThat(trashed.exists()).isFalse();
+    assertThat(repo.exists()).isTrue();
+  }
+
+  @Test
+  public void freeSpace_freesTheSpaceOfEachEntryBeforeTheNext() throws Exception {
+    var trashedEntries = new ArrayList<PathFragment>();
+    var cachePath =
+        TestUtils.createUniqueTmpDir(
+            new JavaIoFileSystem(DigestHashFunction.SHA256) {
+              @Override
+              public void renameTo(PathFragment sourcePath, PathFragment targetPath)
+                  throws IOException {
+                super.renameTo(sourcePath, targetPath);
+                if (sourcePath.getBaseName().equals(uuidOf("repo"))) {
+                  trashedEntries.add(targetPath);
+                  if (trashedEntries.size() == 2) {
+                    // As a new command does.
+                    Thread.currentThread().interrupt();
+                  }
+                }
+              }
+            });
+    addSizedRepo(cachePath, "a", 1000, 100);
+    addSizedRepo(cachePath, "b", 1000, 200);
+
+    assertThrows(InterruptedException.class, () -> freeSpace(cachePath, 2500));
+
+    assertThat(trashedEntries).hasSize(2);
+    assertThat(cachePath.getFileSystem().getPath(trashedEntries.get(0)).exists()).isFalse();
+  }
+
+  @Test
+  public void usableSpaceOf_tellsAFullDiskFromUnknownSpace() throws Exception {
+    assertThat(LocalRepoContentsCache.usableSpaceOf(fileOnDisk(/* usable= */ 0, /* total= */ 9)))
+        .isEqualTo(0);
+    // As a full disk, this would delete every entry that isn't in use.
+    var unknown = fileOnDisk(/* usable= */ 0, /* total= */ 0);
+    assertThrows(IOException.class, () -> LocalRepoContentsCache.usableSpaceOf(unknown));
+  }
+
+  private static File fileOnDisk(long usable, long total) {
+    return new File("file") {
+      @Override
+      public long getUsableSpace() {
+        return usable;
+      }
+
+      @Override
+      public long getTotalSpace() {
+        return total;
+      }
+    };
+  }
+
+  @Test
+  public void freeSpaceWarning_ifTheDiskIsSmallerThanTheLimit() throws Exception {
+    var cache = newCache(newCachePath());
+
+    assertThat(cache.freeSpaceWarning(1)).isNull();
+    assertThat(cache.freeSpaceWarning(Long.MAX_VALUE)).contains("in total");
+    // Not again in every command.
+    assertThat(cache.freeSpaceWarning(Long.MAX_VALUE)).isNull();
+  }
+
+  @Test
+  public void freeSpaceWarning_ifGarbageCollectionCannotFreeEnough() throws Exception {
+    var cachePath = newCachePath();
+    var repo = addSizedRepo(cachePath, "a", 1000, 100);
+    var usable = new AtomicLong(500);
+    var cache = newCache(cachePath);
+    cache.setUsableSpace(path -> usable.get());
+    assertThat(cache.freeSpaceWarning(10_000)).isNull();
+
+    cache.createFreeSpaceIdleTask(10_000).run();
+
+    assertThat(repo.exists()).isFalse();
+    // What another limit needs isn't known.
+    assertThat(cache.freeSpaceWarning(9_000)).isNull();
+    assertThat(cache.freeSpaceWarning(10_000)).contains("still missing");
+    cache.createFreeSpaceIdleTask(10_000).run();
+    assertThat(cache.freeSpaceWarning(10_000)).isNull();
+
+    usable.set(10_000);
+    cache.createFreeSpaceIdleTask(10_000).run();
+    assertThat(cache.freeSpaceWarning(10_000)).isNull();
+
+    // The disk filled up again.
+    usable.set(500);
+    cache.createFreeSpaceIdleTask(10_000).run();
+    assertThat(cache.freeSpaceWarning(10_000)).contains("still missing");
+  }
+
+  @Test
+  public void freeSpaceWarning_notIfGarbageCollectionFreedEnough() throws Exception {
+    var cachePath = newCachePath();
+    addSizedRepo(cachePath, "a", 1000, 100);
+    var cache = newCache(cachePath);
+    // The free space doesn't change as entries are deleted, like on a slow file system.
+    cache.setUsableSpace(path -> 500);
+
+    cache.createFreeSpaceIdleTask(1000).run();
+
+    assertThat(cache.freeSpaceWarning(1000)).isNull();
+  }
+
+  /** Sets the path like every command with {@code --repo_contents_cache} does. */
+  private static void setPathLikeACommand(
+      LocalRepoContentsCache cache, Path defaultPath, Path path) {
+    cache.setPath(defaultPath);
+    cache.setPath(path);
+  }
+
+  @Test
+  public void freeSpaceWarning_customPath_isGivenByTheNextCommandOnly() throws Exception {
+    var defaultPath = newCachePath();
+    var cachePath = newCachePath();
+    var cache = newCache(defaultPath);
+    cache.setUsableSpace(path -> 500);
+
+    setPathLikeACommand(cache, defaultPath, cachePath);
+    assertThat(cache.freeSpaceWarning(10_000)).isNull();
+    cache.createFreeSpaceIdleTask(10_000).run();
+
+    setPathLikeACommand(cache, defaultPath, cachePath);
+    assertThat(cache.freeSpaceWarning(10_000)).contains("still missing");
+    cache.createFreeSpaceIdleTask(10_000).run();
+
+    setPathLikeACommand(cache, defaultPath, cachePath);
+    assertThat(cache.freeSpaceWarning(10_000)).isNull();
+
+    assertThat(cache.freeSpaceWarning(Long.MAX_VALUE)).contains("in total");
+    cache.createFreeSpaceIdleTask(Long.MAX_VALUE).run();
+
+    setPathLikeACommand(cache, defaultPath, cachePath);
+    assertThat(cache.freeSpaceWarning(Long.MAX_VALUE)).isNull();
+  }
+
+  @Test
+  public void freeSpaceWarning_isAboutTheCurrentCache() throws Exception {
+    var defaultPath = newCachePath();
+    var cachePath = newCachePath();
+    var cache = newCache(defaultPath);
+    cache.setUsableSpace(path -> 500);
+    cache.createFreeSpaceIdleTask(10_000).run();
+
+    setPathLikeACommand(cache, defaultPath, cachePath);
+    // No check has looked at the disk of this cache yet.
+    assertThat(cache.freeSpaceWarning(10_000)).isNull();
+    cache.createFreeSpaceIdleTask(10_000).run();
+    assertThat(cache.freeSpaceWarning(10_000)).contains(cachePath.getPathString());
+
+    // The warning about one cache doesn't replace that about another.
+    cache.setPath(defaultPath);
+    cache.createFreeSpaceIdleTask(10_000).run();
+    assertThat(cache.freeSpaceWarning(10_000)).contains(defaultPath.getPathString());
+  }
+
+  @Test
+  public void freeSpaceWarning_notIfTheUserHasFreedSpaceSince() throws Exception {
+    var usable = new AtomicLong(500);
+    var cache = newCache(newCachePath());
+    cache.setUsableSpace(
+        path -> {
+          if (usable.get() < 0) {
+            throw new IOException("unknown");
+          }
+          return usable.get();
+        });
+    cache.createFreeSpaceIdleTask(10_000).run();
+
+    usable.set(10_000);
+    assertThat(cache.freeSpaceWarning(10_000)).isNull();
+    usable.set(-1);
+    assertThat(cache.freeSpaceWarning(10_000)).isNull();
+    usable.set(9_999);
+    assertThat(cache.freeSpaceWarning(10_000)).contains("still missing");
+  }
+
+  @Test
+  public void freeSpace_stopsOnceOtherFilesWereDeleted() throws Exception {
+    var cachePath = newCachePath();
+    var older = addSizedRepo(cachePath, "a", 1000, 100);
+    var newer = addSizedRepo(cachePath, "b", 1000, 200);
+    var full = new AtomicBoolean();
+    var cache = newCache(cachePath);
+    // Meanwhile, another process deletes far more than the entry.
+    cache.setUsableSpace(path -> full.get() || older.exists() ? 500 : 10_000);
+
+    cache.createFreeSpaceIdleTask(10_000).run();
+
+    assertThat(older.exists()).isFalse();
+    assertThat(newer.exists()).isTrue();
+    // The check found enough, so this isn't known to be a limit that the disk can't have.
+    full.set(true);
+    assertThat(cache.freeSpaceWarning(10_000)).isNull();
+  }
+
+  @Test
+  public void deletingTheTrash_isInterruptedWithinAnEntry() throws Exception {
+    var interrupt = new AtomicBoolean(true);
+    var cachePath =
+        TestUtils.createUniqueTmpDir(
+            new JavaIoFileSystem(DigestHashFunction.SHA256) {
+              @Override
+              public boolean delete(PathFragment path) throws IOException {
+                boolean deleted = super.delete(path);
+                if (path.getBaseName().equals("file") && interrupt.getAndSet(false)) {
+                  // As a new command does.
+                  Thread.currentThread().interrupt();
+                }
+                return deleted;
+              }
+            });
+    Path trashed =
+        root(cachePath).getRelative(LocalRepoContentsCache.TRASH_PATH).getChild("gc-interrupted");
+    var files = new ArrayList<Path>();
+    for (int i = 0; i < 5; i++) {
+      Path dir = trashed.getRelative("nested/dir" + i);
+      dir.createDirectoryAndParents();
+      Path file = dir.getChild("file");
+      FileSystemUtils.writeContentAsLatin1(file, "contents");
+      files.add(file);
+    }
+    var gc = newCache(cachePath).createGcIdleTask(Duration.ZERO, 0, Duration.ZERO);
+
+    assertThrows(InterruptedException.class, gc::run);
+    int left = 0;
+    for (Path file : files) {
+      left += file.exists() ? 1 : 0;
+    }
+    assertThat(left).isEqualTo(4);
+
+    gc.run();
+    assertTrashIsEmpty(root(cachePath));
+  }
+
+  @Test
+  public void deletingTheTrash_deletesProtectedDirectoriesButNoSymlinkTargets() throws Exception {
+    // Windows has no read-only directories.
+    assumeFalse(OS.getCurrent() == OS.WINDOWS);
+    var cachePath = newCachePath();
+    Path outside = TestUtils.createUniqueTmpDir(cachePath.getFileSystem());
+    Path outsideFile =
+        addContents(outside.getChild("dir"), /* readOnly= */ false).getRelative("sub/file");
+    Path trash = root(cachePath).getRelative(LocalRepoContentsCache.TRASH_PATH);
+    Path trashed = trash.getChild("gc-interrupted");
+    addContents(trashed.getChild("readonly"), /* readOnly= */ false);
+    trashed.getRelative("readonly/link").createSymbolicLink(outside.getChild("dir"));
+    trashed.getRelative("readonly/sub").setWritable(false);
+    trashed.getChild("readonly").setWritable(false);
+    addContents(trashed.getChild("unreadable"), /* readOnly= */ false).chmod(0);
+    trash.getChild("gc-link").createSymbolicLink(outside.getChild("dir"));
+
+    newCache(cachePath).createGcIdleTask(Duration.ZERO, 0, Duration.ZERO).run();
+
+    assertTrashIsEmpty(root(cachePath));
+    assertThat(outsideFile.exists()).isTrue();
+  }
+
+  @Test
+  public void freeSpace_leavesItToAServerThatIsFreeingSpace() throws Exception {
+    var cachePath = newCachePath();
+    var repo = addSizedRepo(cachePath, "a", 1000, 100);
+
+    try (var lock =
+        ExternalFileSystemLock.getExclusive(
+            root(cachePath).getChild(LocalRepoContentsCache.FREE_SPACE_LOCK_PATH))) {
+      freeSpace(cachePath, 1000);
+    }
+
+    assertThat(repo.exists()).isTrue();
   }
 
   @Test

@@ -417,9 +417,27 @@ public class BazelRepositoryModule extends BlazeModule {
                 Code.BAD_REPO_CONTENTS_CACHE));
       }
       if (repositoryCache.getRepoContentsCache().isEnabled()) {
+        long minFreeSpace = repoOptions.getRepoContentsCacheGcMinFreeSpace();
         repositoryCache
             .getRepoContentsCache()
-            .setMeasureNewEntries(repoOptions.getRepoContentsCacheGcMaxSize() > 0);
+            .setMeasureNewEntries(
+                repoOptions.getRepoContentsCacheGcMaxSize() > 0 || minFreeSpace > 0);
+        // Before startCommand, which fails on a full disk: these tasks are what frees space then.
+        if (minFreeSpace > 0) {
+          String warning = repositoryCache.getRepoContentsCache().freeSpaceWarning(minFreeSpace);
+          if (warning != null) {
+            env.getReporter().handle(Event.warn(warning));
+          }
+          env.addIdleTask(
+              repositoryCache.getRepoContentsCache().createFreeSpaceIdleTask(minFreeSpace));
+        }
+        env.addIdleTask(
+            repositoryCache
+                .getRepoContentsCache()
+                .createGcIdleTask(
+                    repoOptions.getRepoContentsCacheGcMaxAge(),
+                    repoOptions.getRepoContentsCacheGcMaxSize(),
+                    repoOptions.getRepoContentsCacheGcIdleDelay()));
         try (SilentCloseable c =
             Profiler.instance()
                 .profile(ProfilerTask.REPO_CACHE_GC_WAIT, "waiting to acquire repo cache lock")) {
@@ -439,13 +457,6 @@ public class BazelRepositoryModule extends BlazeModule {
           throw InterruptedFailureDetails.abruptExitException(
               "interrupted while waiting for the lock on the repo contents cache", e);
         }
-        env.addIdleTask(
-            repositoryCache
-                .getRepoContentsCache()
-                .createGcIdleTask(
-                    repoOptions.getRepoContentsCacheGcMaxAge(),
-                    repoOptions.getRepoContentsCacheGcMaxSize(),
-                    repoOptions.getRepoContentsCacheGcIdleDelay()));
       }
 
       try {
