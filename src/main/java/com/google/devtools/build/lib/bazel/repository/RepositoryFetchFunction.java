@@ -399,6 +399,8 @@ public final class RepositoryFetchFunction implements SkyFunction {
                     e),
                 Transience.TRANSIENT);
           }
+          // Replaces an entry that an earlier hit of a query recorded for this repo.
+          repoContentsCache.recordHit(repositoryName.getName(), newCacheEntry);
           Path cachedRepoDir = newCacheEntry.contentsDir();
           RootedPath cachedRepoDirRootedPath =
               RootedPath.toRootedPath(

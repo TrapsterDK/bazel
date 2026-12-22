@@ -49,6 +49,7 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -1643,6 +1644,10 @@ public final class LocalRepoContentsCacheTest {
     return repo.replaceName(repo.getBaseName() + LocalRepoContentsCache.SIZE_SUFFIX);
   }
 
+  private static Path loadedFile(Path repo) {
+    return repo.replaceName(repo.getBaseName() + ".loaded");
+  }
+
   @Test
   public void gc_maxSizeMeasuresEntriesOnceAndThenUsesTheStoredSize() throws Exception {
     var cachePath = newCachePath();
@@ -2191,12 +2196,100 @@ public final class LocalRepoContentsCacheTest {
     assertThat(entry.contentsDir().exists()).isFalse();
   }
 
+  @Test
+  public void freeSpace_keepsAnEntryForTwoHoursAfterTheLastQueryThatUsedIt() throws Exception {
+    var cachePath = newCachePath();
+    var clock = new ManualClock();
+    var cache = new LocalRepoContentsCache(clock);
+    cache.setPath(cachePath);
+    cache.setUsableSpace(path -> 0);
+    cache.setCommandAnalyzes(false);
+    cache.startCommand();
+    CandidateRepo entry = useOldEntry(cache, cachePath, "hash");
+    cache.recordHit("repo", entry);
+    cache.endCommand();
+
+    cache.createFreeSpaceIdleTask(1).run();
+    assertThat(entry.contentsDir().exists()).isTrue();
+    // The check stopped before the entry, so it didn't measure it or take the lock for it.
+    assertThat(sizeFile(entry.contentsDir()).exists()).isFalse();
+
+    // Skyframe may reuse the repo without looking it up again.
+    Path loadedFile = loadedFile(entry.contentsDir());
+    long fourHoursNanos = Duration.ofHours(4).toNanos();
+    loadedFile.setLastModifiedTimeNanos(loadedFile.getLastModifiedTimeNanos() - fourHoursNanos);
+    clock.advance(Duration.ofHours(4));
+    cache.startCommand();
+    cache.endCommand();
+    cache.createFreeSpaceIdleTask(1).run();
+    assertThat(entry.contentsDir().exists()).isTrue();
+    // The limits on the age and the size don't count a query as a use.
+    assertThat(recordedInputsMtime(entry)).isEqualTo(OLD_MTIME_NANOS);
+
+    loadedFile.setLastModifiedTimeNanos(loadedFile.getLastModifiedTimeNanos() - fourHoursNanos);
+    cache.createFreeSpaceIdleTask(1).run();
+    assertThat(entry.contentsDir().getParentDirectory().exists()).isFalse();
+  }
+
+  @Test
+  public void freeSpace_ordersEntriesByTheirLastUseInAnyCommand() throws Exception {
+    var cachePath = newCachePath();
+    long now = System.currentTimeMillis() * 1_000_000;
+    var queried = addSizedRepo(cachePath, "a", 1000, now - Duration.ofDays(10).toNanos());
+    FileSystemUtils.createEmptyFile(loadedFile(queried));
+    loadedFile(queried).setLastModifiedTimeNanos(now - Duration.ofHours(4).toNanos());
+    var built = addSizedRepo(cachePath, "b", 1000, now - Duration.ofDays(5).toNanos());
+
+    freeSpace(cachePath, 1000);
+
+    assertThat(queried.exists()).isTrue();
+    assertThat(built.exists()).isFalse();
+
+    // The limit on the size only counts commands that analyze.
+    var builtLater = addSizedRepo(cachePath, "c", 1000, now - Duration.ofDays(5).toNanos());
+    newCache(cachePath).createGcIdleTask(Duration.ZERO, 1000, Duration.ZERO).run();
+
+    assertThat(queried.exists()).isFalse();
+    assertThat(builtLater.exists()).isTrue();
+  }
+
+  @Test
+  public void freeSpace_keepsAnEntryAQueryUsedSinceItWasListed() throws Exception {
+    var repo = new AtomicReference<Path>();
+    var cachePath =
+        TestUtils.createUniqueTmpDir(
+            runAfterMeasuring(
+                1,
+                () -> {
+                  try {
+                    FileSystemUtils.touchFile(loadedFile(repo.get()));
+                  } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                  }
+                }));
+    repo.set(addSizedRepo(cachePath, "a", 1000, 100));
+
+    freeSpace(cachePath, 1000);
+
+    assertThat(loadedFile(repo.get()).exists()).isTrue();
+    assertThat(repo.get().exists()).isTrue();
+  }
+
   /**
    * Returns a file system on which the last use of an entry can't be recorded while {@code
    * failing}.
    */
   private static JavaIoFileSystem fileSystemFailingToRecordUse(AtomicBoolean failing) {
     return new JavaIoFileSystem(DigestHashFunction.SHA256) {
+      @Override
+      public OutputStream getOutputStream(PathFragment path, boolean append, boolean internal)
+          throws IOException {
+        if (failing.get() && path.getBaseName().endsWith(".loaded")) {
+          throw new IOException(path + " (No space left on device)");
+        }
+        return super.getOutputStream(path, append, internal);
+      }
+
       @Override
       public void setLastModifiedTimeNanos(PathFragment path, long newTime) throws IOException {
         if (failing.get()
@@ -2207,6 +2300,34 @@ public final class LocalRepoContentsCacheTest {
         super.setLastModifiedTimeNanos(path, newTime);
       }
     };
+  }
+
+  @Test
+  public void startCommand_recordsAQueryAgainAfterThatFailed() throws Exception {
+    var failing = new AtomicBoolean(true);
+    var cachePath = TestUtils.createUniqueTmpDir(fileSystemFailingToRecordUse(failing));
+    var cache = newCache(cachePath);
+    cache.setUsableSpace(path -> 0);
+    cache.setCommandAnalyzes(false);
+    cache.startCommand();
+    CandidateRepo entry = useOldEntry(cache, cachePath, "hash");
+    cache.recordHit("repo", entry);
+    cache.endCommand();
+    Path loadedFile = loadedFile(entry.contentsDir());
+    assertThat(loadedFile.exists()).isFalse();
+    // The entry looks old, but this server knows better.
+    cache.createFreeSpaceIdleTask(1).run();
+    assertThat(entry.contentsDir().exists()).isTrue();
+
+    failing.set(false);
+    cache.startCommand();
+
+    assertThat(loadedFile.exists()).isTrue();
+    cache.endCommand();
+    // From now on the recorded use counts again.
+    loadedFile.setLastModifiedTimeNanos(OLD_MTIME_NANOS);
+    cache.createFreeSpaceIdleTask(1).run();
+    assertThat(entry.contentsDir().exists()).isFalse();
   }
 
   @Test
@@ -2478,10 +2599,11 @@ public final class LocalRepoContentsCacheTest {
     // Left by a move into the cache that was interrupted after the size file was written.
     var interrupted = addLeftover(cachePath, "interrupted", uuid(), 1);
     FileSystemUtils.writeContentAsLatin1(sizeFile(interrupted), "4");
-    // Left by a garbage collection that couldn't delete the size file of an entry it deleted.
-    var orphanedSizeFile = sizeFile(root(cachePath).getRelative(hashOf("orphaned") + "/" + uuid()));
-    orphanedSizeFile.getParentDirectory().createDirectoryAndParents();
-    FileSystemUtils.writeContentAsLatin1(orphanedSizeFile, "5");
+    // Left by a garbage collection that couldn't delete the other files of an entry it deleted.
+    var deletedEntry = root(cachePath).getRelative(hashOf("orphaned") + "/" + uuid());
+    deletedEntry.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(sizeFile(deletedEntry), "5");
+    FileSystemUtils.createEmptyFile(loadedFile(deletedEntry));
     // Being moved into the cache by a running command.
     var moving = addLeftover(cachePath, "moving", uuid(), 1);
     FileSystemUtils.writeContentAsLatin1(sizeFile(moving), "6");
@@ -2517,9 +2639,105 @@ public final class LocalRepoContentsCacheTest {
     assertThat(interrupted.exists()).isFalse();
     assertThat(sizeFile(interrupted).exists()).isFalse();
     assertThat(interrupted.getParentDirectory().exists()).isFalse();
-    assertThat(orphanedSizeFile.getParentDirectory().exists()).isFalse();
+    assertThat(deletedEntry.getParentDirectory().exists()).isFalse();
     assertThat(moving.exists()).isTrue();
     assertThat(sizeFile(moving).exists()).isTrue();
     assertTrashIsEmpty(root(cachePath));
+  }
+
+  @Test
+  public void recordHit_inACommandThatAnalyzes_refreshesTheEntry() throws Exception {
+    var cachePath = newCachePath();
+    var cache = newCache(cachePath);
+    cache.setCommandAnalyzes(true);
+    cache.startCommand();
+    CandidateRepo entry = useOldEntry(cache, cachePath, "hash");
+
+    cache.recordHit("repo", entry);
+
+    assertThat(recordedInputsMtime(entry)).isGreaterThan(OLD_MTIME_NANOS);
+    cache.endCommand();
+  }
+
+  @Test
+  public void recordHit_inAQuery_refreshesOnlyTheEntriesOfReposThatAnalysisUses()
+      throws Exception {
+    var cachePath = newCachePath();
+    var cache = newCache(cachePath);
+    // A query loads the repos of every select() branch.
+    cache.setCommandAnalyzes(false);
+    cache.startCommand();
+    CandidateRepo hostEntry = useOldEntry(cache, cachePath, "host");
+    CandidateRepo otherEntry = useOldEntry(cache, cachePath, "other");
+    cache.recordHit("host_tool", hostEntry);
+    cache.recordHit("other_tool", otherEntry);
+    cache.endCommand();
+
+    assertThat(recordedInputsMtime(hostEntry)).isEqualTo(OLD_MTIME_NANOS);
+    assertThat(recordedInputsMtime(otherEntry)).isEqualTo(OLD_MTIME_NANOS);
+
+    // A later build of the same server only analyzes targets that depend on host_tool. Its lease
+    // keeps both entries, but doesn't mark them as used.
+    cache.setCommandAnalyzes(true);
+    cache.startCommand();
+
+    assertThat(leasedEntries(cachePath))
+        .containsExactly(id("host", "repo"), id("other", "repo"));
+    assertThat(recordedInputsMtime(hostEntry)).isEqualTo(OLD_MTIME_NANOS);
+    assertThat(recordedInputsMtime(otherEntry)).isEqualTo(OLD_MTIME_NANOS);
+
+    cache.refreshEntriesUsedBy("host_tool"::equals);
+    cache.endCommand();
+
+    assertThat(recordedInputsMtime(hostEntry)).isGreaterThan(OLD_MTIME_NANOS);
+    assertThat(recordedInputsMtime(otherEntry)).isEqualTo(OLD_MTIME_NANOS);
+  }
+
+  @Test
+  public void refreshEntriesUsedBy_skipsAnEntryTheRepoNoLongerLinks() throws Exception {
+    var cachePath = newCachePath();
+    var cache = newCache(cachePath);
+    cache.setCommandAnalyzes(false);
+    cache.startCommand();
+    CandidateRepo oldEntry = useOldEntry(cache, cachePath, "old");
+    CandidateRepo newEntry = useOldEntry(cache, cachePath, "new");
+
+    cache.recordHit("repo", oldEntry);
+    // The repo's inputs changed, so a later command links another entry.
+    cache.recordHit("repo", newEntry);
+    cache.refreshEntriesUsedBy(repoName -> true);
+    cache.endCommand();
+
+    assertThat(recordedInputsMtime(oldEntry)).isEqualTo(OLD_MTIME_NANOS);
+    assertThat(recordedInputsMtime(newEntry)).isGreaterThan(OLD_MTIME_NANOS);
+  }
+
+  @Test
+  public void useLinkedEntry_inAQuery_leavesTheEntryToRefreshEntriesUsedBy() throws Exception {
+    var cachePath = newCachePath();
+    var used = addRepo(cachePath, "first", "used");
+    var inputs = used.replaceName(uuidOf("used") + LocalRepoContentsCache.RECORDED_INPUTS_SUFFIX);
+    inputs.setLastModifiedTimeNanos(OLD_MTIME_NANOS);
+    var repoRoot = TestUtils.createUniqueTmpDir(cachePath.getFileSystem()).getChild("repo");
+    repoRoot.createSymbolicLink(used);
+    var cache = newCache(cachePath);
+    cache.setCommandAnalyzes(false);
+    cache.startCommand();
+
+    assertThat(cache.useLinkedEntry("repo", repoRoot)).isEqualTo(LinkedEntry.USABLE);
+    cache.endCommand();
+
+    assertThat(inputs.getLastModifiedTimeNanos()).isEqualTo(OLD_MTIME_NANOS);
+
+    cache.setCommandAnalyzes(true);
+    cache.startCommand();
+    assertThat(cache.useLinkedEntry("repo", repoRoot)).isEqualTo(LinkedEntry.USABLE);
+
+    assertThat(inputs.getLastModifiedTimeNanos()).isEqualTo(OLD_MTIME_NANOS);
+
+    cache.refreshEntriesUsedBy("repo"::equals);
+    cache.endCommand();
+
+    assertThat(inputs.getLastModifiedTimeNanos()).isGreaterThan(OLD_MTIME_NANOS);
   }
 }
