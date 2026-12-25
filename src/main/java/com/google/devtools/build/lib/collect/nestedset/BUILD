@@ -22,6 +22,7 @@ java_library(
         "NestedSet.java",
         "NestedSetBuilder.java",
         "NestedSetCodecWithStore.java",
+        "NestedSetExpander.java",
         "NestedSetInterner.java",
         "NestedSetSerializationCache.java",
         "NestedSetStore.java",

@@ -864,35 +864,10 @@ public abstract sealed class NestedSet<E> {
         if (result != null) {
           return result;
         }
-        result = expand(children);
+        result = NestedSetExpander.expand(children);
         this.cached = new WeakReference<>(result);
       }
       return result;
-    }
-
-    private static <E> ImmutableList<E> expand(Object[] children) {
-      CompactHashSet<E> members = CompactHashSet.createWithExpectedSize(128);
-      VisitedArraySet arrays = new VisitedArraySet();
-      arrays.add(children);
-      walk(arrays, members, children);
-      return ImmutableList.copyOf(members);
-    }
-
-    /**
-     * Performs a depth-first traversal of {@code children}, tracking visited arrays in {@code
-     * arrays} and visited leaves in {@code members}.
-     */
-    private static <E> void walk(
-        VisitedArraySet arrays, CompactHashSet<E> members, Object[] children) {
-      for (Object child : children) {
-        if (child instanceof Object[] array) {
-          if (arrays.add(array)) {
-            walk(arrays, members, array);
-          }
-        } else {
-          members.add((E) child);
-        }
-      }
     }
   }
 }
