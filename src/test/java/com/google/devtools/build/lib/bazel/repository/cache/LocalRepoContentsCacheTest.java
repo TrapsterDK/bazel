@@ -4722,6 +4722,7 @@ public final class LocalRepoContentsCacheTest {
     // Deleting only the least recently used entry would free nothing, so both go, and the shared
     // contents with them.
     sharedContents(outputBase).get(0).setLastModifiedTimeNanos(1);
+    cache.forgetLink("repo");
     cache.createGcIdleTask(Duration.ZERO, contentsSize - 1, Duration.ZERO).run();
 
     assertThat(first.recordedInputsFile().exists()).isFalse();
