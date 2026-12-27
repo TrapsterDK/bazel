@@ -56,6 +56,7 @@ jobs:
               //src/test/java/com/google/devtools/build/lib/remote:RemoteTests
               //src/test/java/com/google/devtools/build/lib/remote/merkletree:merkletree
               //src/test/java/com/google/devtools/build/lib/sandbox:HardlinkSandboxedSpawnRunnerTest
+              //src/test/java/com/google/devtools/build/lib/sandbox:HardlinkSandboxStashTest
               //src/test/java/com/google/devtools/build/lib/bazel/rules:BazelStrategyModuleTest
               //src/test/java/com/google/devtools/build/lib/remote:BuildWithoutTheBytesIntegrationTest
               //src/test/java/com/google/devtools/build/lib/bazel:BazelRepositoryModuleTest
@@ -191,6 +192,7 @@ jobs:
           //src/test/java/com/google/devtools/build/lib/bazel/repository:RepositoryTests
           //src/test/java/com/google/devtools/build/lib/bazel/repository/decompressor:DecompressorTests
           //src/test/java/com/google/devtools/build/lib/sandbox:HardlinkSandboxedSpawnRunnerTest
+          //src/test/java/com/google/devtools/build/lib/sandbox:HardlinkSandboxStashTest
           //src/test/java/com/google/devtools/build/lib/bazel/rules:BazelStrategyModuleTest
           //src/test/java/com/google/devtools/build/lib/sandbox:SmallTests
           //src/test/java/com/google/devtools/build/lib/remote/disk:disk
