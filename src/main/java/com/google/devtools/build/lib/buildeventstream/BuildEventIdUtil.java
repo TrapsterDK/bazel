@@ -16,12 +16,14 @@ package com.google.devtools.build.lib.buildeventstream;
 
 import com.google.common.collect.Interner;
 import com.google.common.collect.Interners;
+import com.google.common.collect.Lists;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId.ActionCompletedId;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId.ConfigurationId;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
+import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.util.List;
 import javax.annotation.Nullable;
@@ -38,11 +40,11 @@ import javax.annotation.concurrent.Immutable;
 @Immutable
 public final class BuildEventIdUtil {
   private static String internLabel(Label label) {
-    return label.toString().intern();
+    return StringEncoding.internalToUnicode(label.toString()).intern();
   }
 
   private static String internLabel(String label) {
-    return label.intern();
+    return StringEncoding.internalToUnicode(label).intern();
   }
 
   private static final Interner<ConfigurationId> CONFIGURATION_ID_INTERNER =
@@ -157,7 +159,9 @@ public final class BuildEventIdUtil {
 
   private static BuildEventId targetPatternExpanded(List<String> targetPattern, boolean skipped) {
     BuildEventId.PatternExpandedId patternId =
-        BuildEventId.PatternExpandedId.newBuilder().addAllPattern(targetPattern).build();
+        BuildEventId.PatternExpandedId.newBuilder()
+            .addAllPattern(Lists.transform(targetPattern, StringEncoding::internalToUnicode))
+            .build();
     BuildEventId.Builder builder = BuildEventId.newBuilder();
     if (skipped) {
       builder.setPatternSkipped(patternId);
@@ -218,7 +222,9 @@ public final class BuildEventIdUtil {
 
   public static BuildEventId packageId(PackageIdentifier packageId) {
     return BuildEventId.newBuilder()
-        .setPackage(BuildEventId.PackageId.newBuilder().setName(packageId.getCanonicalForm()))
+        .setPackage(
+            BuildEventId.PackageId.newBuilder()
+                .setName(StringEncoding.internalToUnicode(packageId.getCanonicalForm())))
         .build();
   }
 
@@ -241,7 +247,8 @@ public final class BuildEventIdUtil {
   public static BuildEventId actionCompleted(
       PathFragment path, @Nullable Label label, @Nullable String configurationChecksum) {
     ActionCompletedId.Builder actionId =
-        ActionCompletedId.newBuilder().setPrimaryOutput(path.toString());
+        ActionCompletedId.newBuilder()
+            .setPrimaryOutput(StringEncoding.internalToUnicode(path.toString()));
     if (label != null) {
       actionId.setLabel(internLabel(label));
     }

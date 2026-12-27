@@ -19,6 +19,7 @@ import com.google.common.base.MoreObjects;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.flogger.GoogleLogger;
+import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.buildeventstream.BuildEvent;
 import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile.LocalFileType;
 import com.google.devtools.build.lib.buildeventstream.BuildEventContext;
@@ -226,7 +227,8 @@ public final class ActionExecutedEvent implements BuildEventWithConfiguration {
       }
     }
     if (action.getOwner() != null && action.getOwner().getLabel() != null) {
-      actionBuilder.setLabel(action.getOwner().getLabel().toString());
+      actionBuilder.setLabel(
+          StringEncoding.internalToUnicode(action.getOwner().getLabel().toString()));
     }
     if (action.getOwner() != null) {
       BuildEvent configuration = action.getOwner().getBuildConfigurationEvent();
