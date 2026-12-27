@@ -78,6 +78,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.function.ToLongFunction;
@@ -346,6 +347,18 @@ public final class LocalRepoContentsCache {
   /** Whether {@link #moveToCache} measures new entries. */
   private volatile boolean measureNewEntries;
 
+  private volatile long minFreeSpace;
+
+  private volatile CheaperCache cheaperCache = minFreeSpace -> {};
+
+  private final AtomicBoolean freeingSpace = new AtomicBoolean();
+
+  /** A cache whose entries are deleted before entries of this cache to free disk space. */
+  @FunctionalInterface
+  public interface CheaperCache {
+    void freeSpace(long minFreeSpace) throws IOException, InterruptedException;
+  }
+
   /**
    * The {@linkplain #root roots} of the caches that {@link #createSizeLimitIdleTask} has to check:
    * those this server added an entry to since their size was last limited, and those that it could
@@ -559,6 +572,25 @@ public final class LocalRepoContentsCache {
    * <p>Entries in the layout of older Bazel versions are kept by the lock of these versions
    * instead.
    */
+  public void setMinFreeSpace(long minFreeSpace, CheaperCache cheaperCache) {
+    this.minFreeSpace = minFreeSpace;
+    this.cheaperCache = cheaperCache;
+  }
+
+  private void freeSpaceDuringCommand() throws InterruptedException {
+    long floor = minFreeSpace;
+    if (floor <= 0 || !freeingSpace.compareAndSet(false, true)) {
+      return;
+    }
+    try {
+      freeSpace(floor);
+    } catch (IOException e) {
+      logger.atWarning().withCause(e).log("Could not free disk space during the command");
+    } finally {
+      freeingSpace.set(false);
+    }
+  }
+
   public synchronized void startCommand() throws IOException, InterruptedException {
     Preconditions.checkState(commandLeases == null, "a command is already running");
     var linkedEntries = new HashMap<Path, Set<String>>();
@@ -1232,6 +1264,7 @@ public final class LocalRepoContentsCache {
     fetchedRepoDir.deleteTree();
     FileSystemUtils.ensureSymbolicLink(fetchedRepoDir, cacheRepoDir);
     recordLink(repoName, newEntry);
+    freeSpaceDuringCommand();
     return newEntry;
   }
 
@@ -1510,6 +1543,13 @@ public final class LocalRepoContentsCache {
 
   private void freeSpace(long minFreeSpace) throws InterruptedException, IOException {
     root.createDirectoryAndParents();
+    if (usableSpace.of(root) < minFreeSpace) {
+      try {
+        cheaperCache.freeSpace(minFreeSpace);
+      } catch (IOException e) {
+        logger.atWarning().withCause(e).log("Could not free disk space in the download cache");
+      }
+    }
     if (usableSpace.of(root) >= minFreeSpace) {
       setMissingSpace(minFreeSpace, 0);
       return;

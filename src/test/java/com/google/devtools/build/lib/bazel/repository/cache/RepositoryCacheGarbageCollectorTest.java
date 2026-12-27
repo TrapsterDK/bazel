@@ -109,6 +109,20 @@ public final class RepositoryCacheGarbageCollectorTest {
     return entry;
   }
 
+  @Test
+  public void free_deletesTheLeastRecentlyUsedEntriesUntilEnoughIsFreed() throws Exception {
+    Path oldest = completeEntry(100, Duration.ofDays(3));
+    Path older = completeEntry(100, Duration.ofDays(2));
+    Path newest = completeEntry(100, Duration.ofDays(1));
+
+    new RepositoryCacheGarbageCollector(root, 0, Duration.ZERO).free(150);
+
+    assertThat(oldest.exists()).isFalse();
+    assertThat(older.exists()).isFalse();
+    assertThat(newest.exists()).isTrue();
+    assertThat(trashEntries()).isEmpty();
+  }
+
   private Collection<Path> trashEntries() throws IOException {
     return root.getChild(DownloadCache.TRASH_PATH).getDirectoryEntries();
   }

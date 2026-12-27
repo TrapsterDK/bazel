@@ -191,7 +191,10 @@ public abstract class RepositoryOptions extends OptionsBase {
           the space, or while the file system hasn't freed the space of deleted files yet, each
           command can delete more entries until only those are left. Bazel prints a warning if the
           disk is smaller than this or stays too full after that. This has no effect with --batch.
-          If set to zero, the free space is not checked.
+          The same limit applies to the download cache of `--repository_cache`, whose least recently
+          used files are deleted first. It is also checked whenever a command adds a repo to the
+          repo contents cache, so that one command can't fill the disk. If set to zero, the free
+          space is not checked.
           """)
   public abstract long getRepoContentsCacheGcMinFreeSpace();
 

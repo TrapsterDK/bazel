@@ -230,6 +230,51 @@ final class RepositoryCacheGarbageCollector {
     deleteTrash(trashDir);
   }
 
+  /**
+   * Deletes the least recently used entries that aren't in use until they add up to {@code bytes}.
+   */
+  void free(long bytes) throws IOException, InterruptedException {
+    Path trashDir = root.getChild(DownloadCache.TRASH_PATH);
+    trashDir.createDirectoryAndParents();
+    if (!trashDir.isDirectory(Symlinks.NOFOLLOW)) {
+      return;
+    }
+    deleteTrash(trashDir);
+    List<Entry> candidates = new ArrayList<>();
+    for (Entry entry : scanEntries(Long.MIN_VALUE)) {
+      if (entry.complete()) {
+        candidates.add(entry);
+      }
+    }
+    candidates.sort(comparingLong(Entry::lastUse));
+    long freed = 0;
+    for (Entry candidate : candidates) {
+      if (freed >= bytes) {
+        break;
+      }
+      if (Thread.interrupted()) {
+        throw new InterruptedException();
+      }
+      Path lockPath = DownloadCache.entryLockPath(candidate.dir());
+      boolean[] moved = {false};
+      withEntryLock(
+          lockPath,
+          lock -> {
+            Entry current = scanEntry(candidate.dir(), Long.MIN_VALUE);
+            if (current != null
+                && current.lastUse() == candidate.lastUse()
+                && moveToTrash(candidate.dir(), trashDir)) {
+              moved[0] = true;
+              deleteLockFile(lock, lockPath);
+            }
+          });
+      if (moved[0]) {
+        freed += candidate.size();
+      }
+    }
+    deleteTrash(trashDir);
+  }
+
   /** Deletes the trash that interrupted runs left, without looking at the entries. */
   void deleteLeftoverTrash() throws IOException, InterruptedException {
     Path trashDir = root.getChild(DownloadCache.TRASH_PATH);

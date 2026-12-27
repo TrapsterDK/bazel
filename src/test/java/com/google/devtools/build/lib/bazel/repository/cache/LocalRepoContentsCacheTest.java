@@ -2610,6 +2610,34 @@ public final class LocalRepoContentsCacheTest {
   }
 
   @Test
+  public void freeSpace_duringACommandKeepsItsEntries() throws Exception {
+    Path outputBase = newCachePath();
+    var cachePath = outputBase.getChild("cache");
+    var unused = addSizedRepo(cachePath, "a", 1000, 100);
+    addFetchedRepo(outputBase);
+    var cache = newCache(cachePath);
+    cache.setUsableSpace(path -> 500);
+    var cheaperCacheRequests = new ArrayList<Long>();
+    cache.setMinFreeSpace(1_000_000, cheaperCacheRequests::add);
+    cache.startCommand();
+
+    Path added =
+        cache
+            .moveToCache(
+                "repo",
+                outputBase.getRelative("external/repo"),
+                outputBase.getRelative("external/@repo.marker"),
+                hash('b'),
+                new StoredEventHandler())
+            .contentsDir();
+
+    assertThat(cheaperCacheRequests).containsExactly(1_000_000L);
+    assertThat(unused.exists()).isFalse();
+    assertThat(added.exists()).isTrue();
+    cache.endCommand();
+  }
+
+  @Test
   public void freeSpace_keepsTheEntriesOfAProgramHoweverLongItRuns() throws Exception {
     var cachePath = newCachePath();
     var used = addSizedRepo(cachePath, "a", 1000, 100);

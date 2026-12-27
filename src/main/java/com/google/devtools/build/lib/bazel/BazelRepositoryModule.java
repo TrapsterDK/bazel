@@ -468,6 +468,9 @@ public class BazelRepositoryModule extends BlazeModule {
           .getRepoContentsCache()
           .setMeasureNewEntries(
               repoOptions.getRepoContentsCacheGcMaxSize() > 0 || minFreeSpace > 0);
+      repositoryCache
+          .getRepoContentsCache()
+          .setMinFreeSpace(minFreeSpace, repositoryCache.getDownloadCache()::freeSpace);
       // Before startCommand, which fails on a full disk: these tasks are what frees space then.
       if (repositoryCache.getRepoContentsCache().isEnabled()) {
         if (minFreeSpace > 0) {

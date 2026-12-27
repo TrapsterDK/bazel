@@ -181,6 +181,19 @@ public class DownloadCache {
    * @param maxAge the maximum time since an entry was last used, or zero for no age limit
    * @param idleDelay how long the server must be idle before the second task runs
    */
+  public void freeSpace(long minFreeSpace) throws IOException, InterruptedException {
+    Path root = path;
+    if (root == null || !root.isDirectory()) {
+      return;
+    }
+    long usable = LocalRepoContentsCache.usableSpaceOf(root.getPathFile());
+    if (usable >= minFreeSpace) {
+      return;
+    }
+    new RepositoryCacheGarbageCollector(root, /* maxSizeBytes= */ 0, Duration.ZERO)
+        .free(minFreeSpace - usable);
+  }
+
   public ImmutableList<IdleTask> createGcIdleTasks(
       long maxSizeBytes, Duration maxAge, Duration idleDelay) {
     Preconditions.checkState(isEnabled());
