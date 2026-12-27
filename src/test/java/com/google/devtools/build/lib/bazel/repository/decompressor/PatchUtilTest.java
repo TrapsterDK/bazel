@@ -1354,5 +1354,43 @@ public final class PatchUtilTest {
     assertThat(ex).hasMessageThat().contains("Cannot patch file outside of external repository");
     assertThat(siblingDir.getRelative("pwn.txt").exists()).isFalse();
   }
-}
 
+  @Test
+  public void testDeleteFileWithoutHunk() throws IOException, PatchFailedException {
+    Path empty = scratch.file("/root/an empty file");
+    Path irreversible = scratch.file("/root/gone.txt", "line");
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git a/an empty file b/an empty file",
+            "deleted file mode 100644",
+            "index e69de29..0000000",
+            "diff --git a/gone.txt b/gone.txt",
+            "deleted file mode 100644",
+            "index 92bfae2..0000000");
+
+    PatchUtil.apply(patchFile, 1, root);
+
+    assertThat(empty.exists()).isFalse();
+    assertThat(irreversible.exists()).isFalse();
+  }
+
+  @Test
+  public void testBinaryChangeFails() throws IOException {
+    scratch.file("/root/blob", "line");
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git a/blob b/blob",
+            "index 92bfae2..d800886 100644",
+            "GIT binary patch",
+            "literal 3",
+            "KcmZQzWMT#Y01f~L",
+            "");
+
+    PatchFailedException expected =
+        assertThrows(PatchFailedException.class, () -> PatchUtil.apply(patchFile, 1, root));
+
+    assertThat(expected).hasMessageThat().contains("binary change to a/blob b/blob");
+  }
+}

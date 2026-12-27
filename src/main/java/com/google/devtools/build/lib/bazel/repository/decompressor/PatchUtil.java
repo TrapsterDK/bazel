@@ -306,6 +306,22 @@ public class PatchUtil {
   }
 
   /**
+   * The path of the file that a "diff --git a/path b/path" line deletes. Both names are the same, so
+   * the line splits in the middle even if the path holds spaces.
+   */
+  private static String deletedPath(String gitHeaderPaths, int strip, int loc)
+      throws PatchFailedException {
+    String path = stripPath(gitHeaderPaths.substring(0, gitHeaderPaths.length() / 2), strip);
+    if (path.isEmpty()) {
+      throw new PatchFailedException(
+          String.format(
+              "Cannot determine file name with strip = %d at line %d:\n%s",
+              strip, loc, gitHeaderPaths));
+    }
+    return path;
+  }
+
+  /**
    * Extract the file path from a patch line starting with "--- " or "+++ " Returns null if the path
    * is /dev/null, otherwise returns the extracted path if succeeded or throw an exception if
    * failed.
@@ -500,6 +516,8 @@ public class PatchUtil {
     int oldLineCount = 0;
     int newLineCount = 0;
     int filePermission = -1;
+    String gitHeaderPaths = null;
+    boolean isDeletion = false;
     Result result;
 
     ImmutableList<String> patchFileLines = readFile(patchFile);
@@ -507,6 +525,14 @@ public class PatchUtil {
       // Adding an extra line to make sure last chunk also gets applied.
       String line = i < patchFileLines.size() ? patchFileLines.get(i) : "$";
       LineType type = getLineType(line, isReadingChunk, isGitDiff);
+      if (isGitDiff
+          && !isReadingChunk
+          && (line.equals("GIT binary patch") || line.startsWith("Binary files "))) {
+        throw new PatchFailedException(
+            String.format(
+                "Cannot apply the binary change to %s at line %d, only text can be patched.",
+                gitHeaderPaths, i + 1));
+      }
       // A git header line, an unknown line, or a "--- " line following a complete chunk (i.e., the
       // start of the next file in a patch without git headers) should trigger an action to apply
       // collected patch content to a file.
@@ -515,6 +541,18 @@ public class PatchUtil {
           || (type == LineType.OLD_FILE && header != null)) {
         // Renaming is a git only format
         boolean isRenaming = isGitDiff && hasRenameFrom && hasRenameTo;
+
+        if (isDeletion && patchContent.isEmpty()) {
+          Path deleted = getFilePath(deletedPath(gitHeaderPaths, strip, i), outputDirectory, i);
+          if (singleFile == null || singleFile.equals(deleted)) {
+            if (!deleted.exists(Symlinks.NOFOLLOW)) {
+              throw new PatchFailedException(
+                  String.format(
+                      "Cannot find file to delete (near line %d): %s.", i, gitHeaderPaths));
+            }
+            deleted.delete();
+          }
+        }
 
         if (!patchContent.isEmpty() || isRenaming || filePermission != -1) {
           // We collected something useful, let's do some checks before applying the patch.
@@ -562,6 +600,9 @@ public class PatchUtil {
         oldFile = null;
         newFile = null;
         filePermission = -1;
+        isDeletion = false;
+        gitHeaderPaths =
+            type == LineType.GIT_HEADER ? line.substring("diff --git ".length()) : null;
         oldLineCount = 0;
         newLineCount = 0;
         isReadingChunk = false;
@@ -694,7 +735,8 @@ public class PatchUtil {
             newFile = getFilePath(newFileStr, outputDirectory, i + 1);
           }
         }
-        case OTHER_GIT_LINE, GIT_HEADER, UNKNOWN -> {}
+        case OTHER_GIT_LINE -> isDeletion |= line.startsWith("deleted file mode ");
+        case GIT_HEADER, UNKNOWN -> {}
       }
     }
   }
