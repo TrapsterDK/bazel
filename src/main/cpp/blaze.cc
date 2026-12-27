@@ -1819,6 +1819,11 @@ int Main(int argc, const char *const *argv, WorkspaceLayout *workspace_layout,
   ParseOptionsOrDie(cwd, workspace, *option_processor, argc, argv,
                     max_import_depth);
   StartupOptions *startup_options = option_processor->GetParsedStartupOptions();
+#if defined(_WIN32) || defined(__CYGWIN__)
+  if (startup_options->option_sources.count("windows_enable_symlinks") == 0) {
+    startup_options->windows_enable_symlinks = CanCreateFileSymlinks();
+  }
+#endif
   startup_options->MaybeLogStartupOptionWarnings();
 
   if (startup_options->client_debug) {

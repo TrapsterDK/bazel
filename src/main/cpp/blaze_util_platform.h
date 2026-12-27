@@ -360,6 +360,10 @@ bool UnlimitCoredumps();
 #if defined(_WIN32) || defined(__CYGWIN__)
 std::string DetectBashAndExportBazelSh();
 
+// Whether this user can create symlinks to files without elevation, which
+// needs developer mode on Windows.
+bool CanCreateFileSymlinks();
+
 // Returns the first bash.exe on `path_list` that is not under `windir` or
 // `local_app_data`\Microsoft\WindowsApps, or an empty string. Exposed for
 // testing.

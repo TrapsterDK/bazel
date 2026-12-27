@@ -510,7 +510,7 @@ public abstract class BlazeServerStartupOptions extends OptionsBase {
           "If true, real symbolic links will be created for files on Windows instead of copying"
               + " them. Directory symlinks also require --windows_enable_directory_symlinks. "
               + "Requires Windows developer mode to be enabled and Windows 10 version 1703 or "
-              + "greater.")
+              + "greater. If not set, this is enabled when the client can create a file symlink.")
   public abstract boolean getEnableWindowsSymlinks();
 
   @Option(
