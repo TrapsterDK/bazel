@@ -950,8 +950,12 @@ class RepoContentsCacheTest(test_base.TestBase):
     self.assertIn('JUST FETCHED', stderr)
     self.assertRegex(stderr, 'its disk has only .* in total')
 
-    # GC'd while server is alive: not cached, but also no crash
-    self.waitUntil(lambda: not self.hasCacheEntry())
+    # A server that doesn't link the repo deletes it: not cached, but also no
+    # crash
+    entry = os.readlink(self.repoDir('my_repo'))
+    self.RunBazel(['shutdown'])
+    self.RunBazel(args[:-1])
+    self.waitUntil(lambda: not os.path.exists(entry))
     _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
     stderr = '\n'.join(stderr)
     self.assertIn('JUST FETCHED', stderr)
@@ -985,6 +989,8 @@ class RepoContentsCacheTest(test_base.TestBase):
     self.assertTrue(self.hasCacheEntry())
     for recorded_inputs in self.recordedInputsFiles():
       os.utime(recorded_inputs, (1000000000, 1000000000))
+    # The server that fetched the repo would keep it.
+    self.RunBazel(['shutdown'])
 
     # The command fails while it parses its options. If the check didn't run
     # then, the disk would stay full and every other attempt fail as well.

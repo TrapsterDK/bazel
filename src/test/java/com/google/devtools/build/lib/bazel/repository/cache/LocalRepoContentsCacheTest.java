@@ -2484,7 +2484,8 @@ public final class LocalRepoContentsCacheTest {
       cache.createSizeLimitIdleTask(500).run();
 
       assertThat(used.exists()).isTrue();
-      assertThat(fetched.exists()).isFalse();
+      // The server links what it fetched.
+      assertThat(fetched.exists()).isTrue();
     }
     // A command that adds nothing.
     cache.startCommand();
@@ -2516,9 +2517,27 @@ public final class LocalRepoContentsCacheTest {
     assertThat(entry.contentsDir().exists()).isTrue();
 
     programLock.release();
+    cache.forgetLink("repo");
     cache.createSizeLimitIdleTask(500).run();
 
     assertThat(entry.contentsDir().exists()).isFalse();
+  }
+
+  @Test
+  public void sizeLimit_keepsTheEntriesTheReposOfThisServerLinkAndWarnsOnce() throws Exception {
+    var cachePath = newCachePath();
+    var unlinked = addSizedRepo(cachePath, "a", 1000, 100);
+    var cache = newCache(cachePath);
+    var fetched = addFetchedRepo(cache, cachePath, "b");
+    assertThat(cache.sizeLimitWarning(500)).isNull();
+
+    cache.createSizeLimitIdleTask(500).run();
+
+    assertThat(unlinked.exists()).isFalse();
+    assertThat(fetched.exists()).isTrue();
+    assertThat(cache.sizeLimitWarning(500)).contains("--repo_contents_cache_gc_max_size");
+    assertThat(cache.sizeLimitWarning(500)).isNull();
+    assertThat(cache.sizeLimitWarning(600)).isNull();
   }
 
   @Test
@@ -2792,6 +2811,7 @@ public final class LocalRepoContentsCacheTest {
 
     assertThat(loadedFile.exists()).isTrue();
     // From now on the recorded use counts again.
+    linkAnotherEntry(cache, cachePath, "repo");
     loadedFile.setLastModifiedTimeNanos(OLD_MTIME_NANOS);
     cache.createFreeSpaceIdleTask(1).run();
     assertThat(entry.contentsDir().exists()).isFalse();
@@ -2816,9 +2836,39 @@ public final class LocalRepoContentsCacheTest {
     cache.endCommand();
 
     assertThat(recordedInputsMtime(entry)).isGreaterThan(OLD_MTIME_NANOS);
+    linkAnotherEntry(cache, cachePath, "repo");
     entry.recordedInputsFile().setLastModifiedTimeNanos(OLD_MTIME_NANOS);
     cache.createFreeSpaceIdleTask(1).run();
     assertThat(entry.contentsDir().exists()).isFalse();
+  }
+
+  private void linkAnotherEntry(LocalRepoContentsCache cache, Path cachePath, String repoName)
+      throws Exception {
+    cache.startCommand();
+    cache.recordHit(repoName, useOldEntry(cache, cachePath, "other"));
+    cache.endCommand();
+  }
+
+  @Test
+  public void freeSpace_keepsTheEntriesTheReposOfThisServerLink() throws Exception {
+    var cachePath = newCachePath();
+    var linked = addSizedRepo(cachePath, "a", 1000, 100);
+    var unlinked = addSizedRepo(cachePath, "b", 1000, 200);
+    var cache = newCache(cachePath);
+    cache.setUsableSpace(path -> 500);
+    cache.startCommand();
+    cache.recordHit("repo", candidate(cache, "a", linked));
+    cache.endCommand();
+
+    cache.createFreeSpaceIdleTask(1_000_000).run();
+
+    assertThat(linked.exists()).isTrue();
+    assertThat(unlinked.exists()).isFalse();
+
+    cache.forgetLink("repo");
+    cache.createFreeSpaceIdleTask(1_000_000).run();
+
+    assertThat(linked.exists()).isFalse();
   }
 
   @Test

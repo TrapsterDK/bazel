@@ -381,7 +381,15 @@ public final class LocalRepoContentsCache {
   /** What the last complete check for free disk space found, or null if enough was free. */
   @Nullable private volatile SpaceShortage spaceShortage;
 
-  private record SpaceWarning(Path path, long minFreeSpace) {}
+  private record SpaceWarning(Path path, long limit) {}
+
+  /** How large the cache stayed after a limit on its size kept entries that repos link. */
+  private record SizeExcess(Path path, long maxSize, long total) {}
+
+  /** What the last limit on the size found, or null if it kept no linked entry. */
+  @Nullable private volatile SizeExcess sizeExcess;
+
+  @Nullable private volatile SpaceWarning lastSizeWarning;
 
   /**
    * What {@link #freeSpaceWarning} last warned about, or null if a check found enough free space
@@ -1433,8 +1441,9 @@ public final class LocalRepoContentsCache {
 
   /**
    * Creates an {@link IdleTask} that deletes the least recently used repos while the file system of
-   * the cache has less than {@code minFreeSpace} bytes left. Repos leased by running commands,
-   * or by programs that {@code bazel run} started, are kept, so the space may stay below that.
+   * the cache has less than {@code minFreeSpace} bytes left. Repos that this server links, and
+   * those leased by running commands or by programs that {@code bazel run} started, are kept, so the
+   * space may stay below that.
    *
    * <p>It has no idle delay: many busy servers can fill a disk within minutes without any of them
    * being idle for long. While enough space is free, it only reads the free space.
@@ -1577,7 +1586,8 @@ public final class LocalRepoContentsCache {
       for (CachedContents contents :
           contentsInDeletionOrder(LocalRepoContentsCache::lastUseNanos)) {
         if (contents.entries().stream()
-            .anyMatch(entry -> unrecordedUses.contains(entry.candidate().contentsDir()))) {
+                .anyMatch(entry -> unrecordedUses.contains(entry.candidate().contentsDir()))
+            || isLinked(contents)) {
           continue;
         }
         long size = collectIfUnused(contents, countStart, leases, trashDir);
@@ -1623,6 +1633,19 @@ public final class LocalRepoContentsCache {
   @VisibleForTesting
   static long missingSpace(long minFreeSpace, long usableAtStart, long usable, long deleted) {
     return usable >= minFreeSpace ? 0 : Math.max(0, minFreeSpace - usableAtStart - deleted);
+  }
+
+  /**
+   * Returns whether a repo of this server links one of these entries. It still does after the
+   * command that leased the entry has ended, so deleting it would leave a dangling link, and a later
+   * command would fetch the repo again. A limit that is too low for the repos in use would pay for
+   * that after every command.
+   */
+  private boolean isLinked(CachedContents contents) {
+    return contents.entries().stream()
+        .map(entry -> entry.candidate().contentsDir())
+        .anyMatch(
+            dir -> entryOfRepo.containsValue(dir) || oldLayoutEntryOfRepo.containsValue(dir));
   }
 
   private void limitSizeIfNeeded(long maxSize) throws InterruptedException, IOException {
@@ -3245,7 +3268,8 @@ public final class LocalRepoContentsCache {
   /**
    * Moves the least recently used entries to the trash until the cache is at most {@code maxSize}
    * bytes, starting with those that no command that analyzes ever used. For the others, only
-   * commands that analyze count as a use. Entries leased by running commands are kept, and so are
+   * commands that analyze count as a use. Entries that repos of this server link and those leased by
+   * running commands are kept, and so are
    * entries used since they were measured and entries that can't be moved. Shared contents count
    * once, and are kept with all entries that link them if one of these is.
    *
@@ -3280,7 +3304,9 @@ public final class LocalRepoContentsCache {
       }
       // Leases only end while the lock is released, so an entry that was leased when the lock was
       // last held may only be kept for longer by skipping it.
-      if (candidate.isLeased(leased) || (candidate.oldLayout() && oldLayoutInUse)) {
+      if (candidate.isLeased(leased)
+          || isLinked(candidate.contents())
+          || (candidate.oldLayout() && oldLayoutInUse)) {
         continue;
       }
       if (Thread.interrupted()) {
@@ -3328,7 +3354,40 @@ public final class LocalRepoContentsCache {
         }
       }
     }
+    boolean keptLinked =
+        total > maxSize
+            && sizedContents.stream().anyMatch(candidate -> isLinked(candidate.contents()));
+    sizeExcess = keptLinked ? new SizeExcess(path, maxSize, total) : null;
+    if (!keptLinked) {
+      lastSizeWarning = null;
+    }
     return total <= maxSize && !oldLayoutInUse;
+  }
+
+  /**
+   * Returns a warning for the user if the cache was left larger than {@code maxSize} because repos
+   * of this server link its entries, or null. It returns each such warning once.
+   */
+  @Nullable
+  public String sizeLimitWarning(long maxSize) {
+    SizeExcess excess = sizeExcess;
+    var warning = new SpaceWarning(path, maxSize);
+    if (excess == null
+        || !excess.path().equals(path)
+        || excess.maxSize() != maxSize
+        || warning.equals(lastSizeWarning)) {
+      return null;
+    }
+    lastSizeWarning = warning;
+    return """
+    The repo contents cache [%s] holds %s, more than the %s that \
+    --repo_contents_cache_gc_max_size allows. The entries left are kept, since repos of this \
+    workspace use them. Raise the limit.\
+    """
+        .formatted(
+            path,
+            StringUtilities.bytesCountToDisplayString(excess.total()),
+            StringUtilities.bytesCountToDisplayString(maxSize));
   }
 
   private void addSizedContents(

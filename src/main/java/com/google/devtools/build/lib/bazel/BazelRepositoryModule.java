@@ -483,6 +483,10 @@ public class BazelRepositoryModule extends BlazeModule {
         }
         long maxSize = repoOptions.getRepoContentsCacheGcMaxSize();
         if (maxSize > 0) {
+          String warning = repositoryCache.getRepoContentsCache().sizeLimitWarning(maxSize);
+          if (warning != null) {
+            env.getReporter().handle(Event.warn(warning));
+          }
           env.addIdleTask(repositoryCache.getRepoContentsCache().createSizeLimitIdleTask(maxSize));
         }
         env.addIdleTask(

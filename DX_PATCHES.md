@@ -692,6 +692,10 @@ Filed upstream:
 
 Not filed yet:
 
+- Keep the entries that repos of the running server link under `--repo_contents_cache_gc_max_size`
+  and `--repo_contents_cache_gc_min_free_space`, also between commands, and warn when that keeps the
+  cache over its size limit. Deleting them left dangling links, and a workspace that needs more than
+  the limit fetched them again after every command.
 - Keep `--repo_contents_cache_gc_min_free_space` while a command runs, and free the download cache
   too. The check also runs when a command adds a repo to the repo contents cache, and deletes the
   least recently used files of `--repository_cache` before any repo. Fetching a large repo could fill

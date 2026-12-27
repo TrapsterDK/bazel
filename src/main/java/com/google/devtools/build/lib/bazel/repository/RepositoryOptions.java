@@ -154,9 +154,10 @@ public abstract class RepositoryOptions extends OptionsBase {
           garbage collected until the cache is at most this size, at the end of each command that
           added an entry and whenever the cache is garbage collected after
           --repo_contents_cache_gc_idle_delay. A new command interrupts this. Entries that only
-          commands that don't analyze, such as query, ever used go first. Entries that a running
-          command or a program started by `bazel run` uses are kept, so the cache can stay larger.
-          In that case, the size is checked again after each command of this server. The size is the
+          commands that don't analyze, such as query, ever used go first. Entries that repos of this
+          server link, and those that a running command or a program started by `bazel run` uses,
+          are kept, so the cache can stay larger. In that case, the size is checked again after each
+          command of this server, and a warning names the size if linked entries caused it. The size is the
           total apparent size of the files in the entries, so files hard-linked into an entry, for
           example with --experimental_repository_cache_hardlinks, count in full even though they
           take no extra disk space. Entries of Bazel versions that use the previous layout of the
@@ -180,8 +181,9 @@ public abstract class RepositoryOptions extends OptionsBase {
           recently used entries are garbage collected right away until that much is free, no matter
           how small the cache is. Entries that only commands that don't analyze, such as query, ever
           used go first. This doesn't wait for `--repo_contents_cache_gc_idle_delay`, but a
-          new command interrupts it. Entries that a running command or a program started by
-          `bazel run` uses are kept, so less space can stay free. A program keeps them until it and
+          new command interrupts it. Entries that repos of this server link, and those that a
+          running command or a program started by `bazel run` uses, are kept, so less space can
+          stay free. A program keeps them until it and
           the processes that inherited its file descriptors have exited. Programs started in another
           way, such as from `bazel-bin` or by a script of `--script_path`, don't keep entries.
           Servers see which entries others use only if they see each other's file locks. If they
