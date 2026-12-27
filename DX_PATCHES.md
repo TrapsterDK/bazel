@@ -677,6 +677,16 @@ Filed upstream:
 
 Not filed yet:
 
+- Keep `--repo_contents_cache_gc_min_free_space` while a command runs, and free the download cache
+  too. The check also runs when a command adds a repo to the repo contents cache, and deletes the
+  least recently used files of `--repository_cache` before any repo. Fetching a large repo could fill
+  a disk within one command. Goes on top of the patch for #33899.
+- Write labels, target patterns, packages and primary outputs to the build event protocol as Unicode.
+  Non-ASCII names were encoded twice.
+- Delete the file for a git patch entry that deletes it without a hunk (an empty file, or
+  `git diff --irreversible-delete`), and fail for a binary entry. Both were skipped without an error.
+- On Windows, enable `--windows_enable_symlinks` if the flag isn't set and the client can create a
+  file symlink.
 - Keep the repo contents cache entries of a `bazel run` command until its program has exited. The
   client takes over the lock of the command's lease and the program inherits it, so garbage
   collection no longer has to guess from the last use of an entry how long a program needs it. A
