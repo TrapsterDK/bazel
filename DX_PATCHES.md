@@ -692,6 +692,10 @@ Filed upstream:
 
 Not filed yet:
 
+- With a local repo contents cache, add each repo that the remote repo contents cache injected, and
+  whose files a command read from disk, to the local cache when the command precompletes. The repo
+  is completed in place and hard linked into the new entry, so other output bases use it instead of
+  downloading and keeping their own copy. Hits that no command reads from disk stay in memory.
 - Keep the entries that repos of the running server link under `--repo_contents_cache_gc_max_size`
   and `--repo_contents_cache_gc_min_free_space`, also between commands, and warn when that keeps the
   cache over its size limit. Deleting them left dangling links, and a workspace that needs more than

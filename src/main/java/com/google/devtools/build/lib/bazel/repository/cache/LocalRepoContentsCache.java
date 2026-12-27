@@ -25,6 +25,7 @@ import static java.util.concurrent.TimeUnit.MINUTES;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.hash.HashCode;
@@ -296,6 +297,12 @@ public final class LocalRepoContentsCache {
    * link into the cache of an earlier path, and a command may set the path more than once.
    */
   private final Map<String, Path> entryOfRepo = new ConcurrentHashMap<>();
+
+  /**
+   * The predeclared input hash of each repo of this server that the remote repo contents cache
+   * injected and that isn't in this cache yet.
+   */
+  private final Map<String, String> remoteHitsInMemory = new ConcurrentHashMap<>();
 
   /**
    * Like {@link #entryOfRepo}, but for repos that link to an entry in the layout of older Bazel
@@ -847,6 +854,21 @@ public final class LocalRepoContentsCache {
     }
   }
 
+  /** Records that the remote repo contents cache injected {@code repoName}. */
+  public void recordRemoteHit(String repoName, String predeclaredInputHash) {
+    remoteHitsInMemory.put(repoName, predeclaredInputHash);
+  }
+
+  /** Forgets a hit of {@link #recordRemoteHit}. */
+  public void forgetRemoteHit(String repoName) {
+    remoteHitsInMemory.remove(repoName);
+  }
+
+  /** Returns the hits of {@link #recordRemoteHit} by repo name. */
+  public ImmutableMap<String, String> getRemoteHits() {
+    return ImmutableMap.copyOf(remoteHitsInMemory);
+  }
+
   /**
    * Updates the mtime of the entries that only commands without analysis got from the cache, whose
    * repo {@code usedByAnalysis} accepts. Called at the end of a command that analyzes, while its
@@ -1188,6 +1210,45 @@ public final class LocalRepoContentsCache {
       String predeclaredInputHash,
       EventHandler eventHandler)
       throws IOException, InterruptedException {
+    var newEntry =
+        addEntry(
+            fetchedRepoDir,
+            fetchedRepoMarkerFile,
+            predeclaredInputHash,
+            eventHandler,
+            Transfer.MOVE);
+    // Set up a symlink at the original fetched repo dir path.
+    fetchedRepoDir.deleteTree();
+    FileSystemUtils.ensureSymbolicLink(fetchedRepoDir, newEntry.contentsDir());
+    recordLink(repoName, newEntry);
+    freeSpaceDuringCommand();
+    return newEntry;
+  }
+
+  /**
+   * Adds a repo to the contents cache while leaving it in place, so that tools that read it aren't
+   * disturbed. The files of the new entry are hard links to those of the repo, or copies if the
+   * cache is on another file system.
+   */
+  public void linkIntoCache(
+      Path repoDir, Path repoMarkerFile, String predeclaredInputHash, EventHandler eventHandler)
+      throws IOException, InterruptedException {
+    addEntry(repoDir, repoMarkerFile, predeclaredInputHash, eventHandler, Transfer.LINK);
+    freeSpaceDuringCommand();
+  }
+
+  private enum Transfer {
+    MOVE,
+    LINK
+  }
+
+  private CandidateRepo addEntry(
+      Path fetchedRepoDir,
+      Path fetchedRepoMarkerFile,
+      String predeclaredInputHash,
+      EventHandler eventHandler,
+      Transfer transfer)
+      throws IOException, InterruptedException {
     Preconditions.checkState(root != null);
 
     Path entryDir = getEntryDir(predeclaredInputHash);
@@ -1220,15 +1281,24 @@ public final class LocalRepoContentsCache {
     // Move the fetched marker file to a temp location, so that if following operations fail, both
     // the fetched repo and the cache locations are considered out-of-date.
     Path temporaryMarker = stagedFile(cacheRecordedInputsFile);
-    FileSystemUtils.moveFile(fetchedRepoMarkerFile, temporaryMarker);
+    if (transfer == Transfer.MOVE) {
+      FileSystemUtils.moveFile(fetchedRepoMarkerFile, temporaryMarker);
+    } else {
+      FileSystemUtils.copyFile(fetchedRepoMarkerFile, temporaryMarker);
+    }
     cachesToLimit.add(root);
     try {
       // Now perform the move, and afterwards, restore the marker file.
-      try {
-        fetchedRepoDir.renameTo(cacheRepoDir);
-      } catch (IOException e) {
-        cacheRepoDir.createDirectoryAndParents();
-        FileSystemUtils.moveTreesBelow(fetchedRepoDir, cacheRepoDir);
+      if (transfer == Transfer.LINK) {
+        cacheRepoDir.createDirectory();
+        linkOrCopyTreesBelow(fetchedRepoDir, cacheRepoDir);
+      } else {
+        try {
+          fetchedRepoDir.renameTo(cacheRepoDir);
+        } catch (IOException e) {
+          cacheRepoDir.createDirectoryAndParents();
+          FileSystemUtils.moveTreesBelow(fetchedRepoDir, cacheRepoDir);
+        }
       }
       if (readOnly) {
         // Before the marker file makes the entry visible to other servers.
@@ -1268,12 +1338,29 @@ public final class LocalRepoContentsCache {
       }
       throw e;
     }
-    // Set up a symlink at the original fetched repo dir path.
-    fetchedRepoDir.deleteTree();
-    FileSystemUtils.ensureSymbolicLink(fetchedRepoDir, cacheRepoDir);
-    recordLink(repoName, newEntry);
-    freeSpaceDuringCommand();
     return newEntry;
+  }
+
+  private static void linkOrCopyTreesBelow(Path from, Path to) throws IOException {
+    for (Dirent dirent : from.readdir(Symlinks.NOFOLLOW)) {
+      Path fromChild = from.getChild(dirent.getName());
+      Path toChild = to.getChild(dirent.getName());
+      switch (dirent.getType()) {
+        case FILE -> {
+          try {
+            fromChild.createHardLink(toChild);
+          } catch (IOException e) {
+            FileSystemUtils.copyFile(fromChild, toChild);
+          }
+        }
+        case SYMLINK -> toChild.createSymbolicLink(fromChild.readSymbolicLink());
+        case DIRECTORY -> {
+          toChild.createDirectory();
+          linkOrCopyTreesBelow(fromChild, toChild);
+        }
+        case UNKNOWN -> throw new IOException("Don't know how to copy " + fromChild);
+      }
+    }
   }
 
   private static Path stagedFile(Path file) {

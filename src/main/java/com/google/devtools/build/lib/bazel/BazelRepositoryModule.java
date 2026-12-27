@@ -70,12 +70,12 @@ import com.google.devtools.build.lib.bazel.commands.VendorCommand;
 import com.google.devtools.build.lib.bazel.repository.RepoDefinitionFunction;
 import com.google.devtools.build.lib.bazel.repository.RepoMetadataRequirements;
 import com.google.devtools.build.lib.bazel.repository.RepositoryFetchFunction;
-import com.google.devtools.build.lib.bazel.repository.RepositoryOptions;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.BazelCompatibilityMode;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.CheckDirectDepsMode;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.LockfileMode;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.RepositoryOverride;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.RequireRepoExtensionMetadataMode;
+import com.google.devtools.build.lib.bazel.repository.RepositoryOptions;
 import com.google.devtools.build.lib.bazel.repository.RepositoryUtils;
 import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache;
 import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache;
@@ -84,10 +84,12 @@ import com.google.devtools.build.lib.bazel.repository.downloader.DownloadManager
 import com.google.devtools.build.lib.bazel.repository.downloader.UrlRewriter;
 import com.google.devtools.build.lib.bazel.repository.downloader.UrlRewriterParseException;
 import com.google.devtools.build.lib.bazel.repository.starlark.StarlarkRepositoryModule;
+import com.google.devtools.build.lib.buildtool.CommandPrecompleteEvent;
 import com.google.devtools.build.lib.clock.Clock;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.Event;
+import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.pkgcache.PackageOptions;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
@@ -105,12 +107,12 @@ import com.google.devtools.build.lib.runtime.RepositoryRemoteHelpersFactory;
 import com.google.devtools.build.lib.runtime.ServerBuilder;
 import com.google.devtools.build.lib.runtime.WorkspaceBuilder;
 import com.google.devtools.build.lib.server.ExecLock;
-import com.google.devtools.build.lib.server.FailureDetails.ExternalRepository;
 import com.google.devtools.build.lib.server.FailureDetails.ExternalRepository.Code;
+import com.google.devtools.build.lib.server.FailureDetails.ExternalRepository;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.skyframe.MutableSupplier;
-import com.google.devtools.build.lib.skyframe.PrecomputedValue;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue.Injected;
+import com.google.devtools.build.lib.skyframe.PrecomputedValue;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.starlarkbuildapi.repository.RepositoryBootstrap;
@@ -138,6 +140,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -791,6 +795,14 @@ public class BazelRepositoryModule extends BlazeModule {
       }
       repositoryFetchFunction.setRepositoryRemoteExecutor(remoteExecutor);
       repositoryFetchFunction.setRemoteRepoContentsCache(remoteRepoContentsCache);
+      Path externalDirectory =
+          env.getDirectories()
+              .getOutputBase()
+              .getRelative(LabelConstants.EXTERNAL_REPOSITORY_LOCATION);
+      if (externalDirectory.getFileSystem() instanceof RemoteExternalOverlayFileSystem overlay) {
+        env.getEventBus()
+            .register(new RemoteHitSharer(overlay, externalDirectory, env.getReporter()));
+      }
       singleExtensionEvalFunction.setRepositoryRemoteExecutor(remoteExecutor);
 
       clock = env.getClock();
@@ -901,6 +913,75 @@ public class BazelRepositoryModule extends BlazeModule {
   @Subscribe
   public void reposRequested(RequestedReposEvent event) {
     requestedRepos = event.repos();
+  }
+
+  /**
+   * Adds the repos that the remote repo contents cache injected, and whose files the command read
+   * from disk, to the local repo contents cache, so that other output bases share them.
+   *
+   * <p>This runs when the command precompletes rather than in {@link #afterCommand}, as the remote
+   * module's afterCommand, which runs first, ends the materializations of the command.
+   */
+  private final class RemoteHitSharer {
+    private final RemoteExternalOverlayFileSystem overlay;
+    private final Path externalDirectory;
+    private final Reporter reporter;
+
+    RemoteHitSharer(
+        RemoteExternalOverlayFileSystem overlay, Path externalDirectory, Reporter reporter) {
+      this.overlay = overlay;
+      this.externalDirectory = externalDirectory;
+      this.reporter = reporter;
+    }
+
+    @Subscribe
+    public void commandPrecomplete(CommandPrecompleteEvent event) {
+      LocalRepoContentsCache repoContentsCache = repositoryCache.getRepoContentsCache();
+      // The hits stay for the next command of this server if this one is interrupted.
+      if (Thread.currentThread().isInterrupted() || !repoContentsCache.isEnabled()) {
+        return;
+      }
+      // Each repo downloads on its own thread, as the repos that analysis fetches do.
+      try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+        for (var repoAndHash : repoContentsCache.getRemoteHits().entrySet()) {
+          executor.execute(
+              () ->
+                  share(
+                      repoContentsCache,
+                      RepositoryName.createUnvalidated(repoAndHash.getKey()),
+                      repoAndHash.getValue()));
+        }
+      }
+    }
+
+    private void share(
+        LocalRepoContentsCache repoContentsCache,
+        RepositoryName repo,
+        String predeclaredInputHash) {
+      try {
+        if (!overlay.hasFilesOnDisk(repo.getName())) {
+          return;
+        }
+        overlay.ensureMaterialized(repo, "the repo contents cache");
+        Path markerFile = externalDirectory.getChild(repo.getMarkerFileName());
+        // Missing if the repo has been fetched again meanwhile.
+        if (markerFile.exists()) {
+          repoContentsCache.linkIntoCache(
+              externalDirectory.getChild(repo.getName()),
+              markerFile,
+              predeclaredInputHash,
+              reporter);
+        }
+        repoContentsCache.forgetRemoteHit(repo.getName());
+      } catch (IOException e) {
+        reporter.handle(
+            Event.warn(
+                "could not add %s to the repo contents cache: %s"
+                    .formatted(repo.getNameWithAt(), e.getMessage())));
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    }
   }
 
   @Override

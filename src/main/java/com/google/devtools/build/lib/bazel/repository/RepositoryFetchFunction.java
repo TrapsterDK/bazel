@@ -391,6 +391,10 @@ public final class RepositoryFetchFunction implements SkyFunction {
             return null;
           }
           if (cacheHit) {
+            if (repoContentsCache.isEnabled()) {
+              repoContentsCache.recordRemoteHit(
+                  repositoryName.getName(), digestWriter.predeclaredInputHash);
+            }
             return new Success(Root.fromPath(repoRoot), excludeRepoFromVendoring);
           }
         } catch (IOException e) {
@@ -412,6 +416,7 @@ public final class RepositoryFetchFunction implements SkyFunction {
       // repository as valid even though it is in an inconsistent state. Clear the marker file and
       // only recreate it after fetching is done to prevent this scenario.
       DigestWriter.clearMarkerFile(directories, repositoryName);
+      repoContentsCache.forgetRemoteHit(repositoryName.getName());
       // Fetching replaces the state that explains why it was necessary, so that a later command
       // can't find out. The profile is written by default and keeps the reason.
       logFetchEvent("Fetching %s: %s".formatted(repositoryName, String.join("; ", fetchReasons)));

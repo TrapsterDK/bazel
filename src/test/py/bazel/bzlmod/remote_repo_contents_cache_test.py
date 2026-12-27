@@ -278,6 +278,68 @@ class RemoteRepoContentsCacheTest(
     self.assertIn('JUST FETCHED', '\n'.join(stderr))
     self.assertTrue(os.path.exists(os.path.join(repo_dir, 'BUILD')))
 
+  def testHitReadByLocalActionIsSharedThroughLocalRepoContentsCache(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile(
+        'BUILD.bazel',
+        [
+            'genrule(',
+            '  name = "copy",',
+            '  srcs = ["@my_repo//:data.txt"],',
+            '  outs = ["copy.txt"],',
+            '  cmd = "cp $< $@",',
+            '  tags = ["no-cache"],',
+            ')',
+        ],
+    )
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "exports_files([\'data.txt\'])")',
+            '  rctx.file("data.txt", "hello")',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    repo_dir = self.RepoDir('my_repo')
+    first_cache = tempfile.mkdtemp(dir=os.environ['TEST_TMPDIR'])
+    second_cache = tempfile.mkdtemp(dir=os.environ['TEST_TMPDIR'])
+
+    _, _, stderr = self.RunBazel(
+        ['build', '//:copy', '--repo_contents_cache=' + first_cache]
+    )
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(
+        ['build', '//:copy', '--repo_contents_cache=' + second_cache]
+    )
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertFalse(os.path.islink(repo_dir))
+    self.assertTrue(os.path.exists(os.path.join(repo_dir, 'data.txt')))
+
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel([
+        '--noexperimental_remote_repo_contents_cache',
+        'build',
+        '//:copy',
+        '--repo_contents_cache=' + second_cache,
+    ])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertTrue(
+        os.path.realpath(repo_dir).startswith(
+            os.path.realpath(second_cache) + os.sep
+        )
+    )
+
   def testFreshFetchIsMovedIntoLocalRepoContentsCache(self):
     # Regression test: uploading a freshly fetched repo to the remote repo
     # contents cache made the move into the local repo contents cache fall back
