@@ -84,7 +84,11 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
    * builds are not possible, and all evaluations will be at {@link Version#constant}.
    */
   protected final boolean keepEdges;
-  private boolean keepDirtyNodes;
+
+  // Dirty nodes last changed at or before this version are kept. Comparing versions instead of
+  // recording keys bounds the kept nodes by the size that the graph had when this was set. Null if
+  // no dirty nodes are kept.
+  @Nullable private IntVersion keptDirtyNodesVersion = null;
 
   private final Version minimalVersion;
 
@@ -233,7 +237,7 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
       getInMemoryGraph()
           .parallelForEach(
               e -> {
-                boolean sweep = e.isDirty() && !keepDirtyNodes;
+                boolean sweep = e.isDirty() && !shouldKeepDirty(e);
                 if (sweep || deletePredicate.test(e.getKey(), e.isDirty() ? null : e.getValue())) {
                   toDelete.add(e.getKey());
                 }
@@ -249,7 +253,11 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
 
   @Override
   public void setKeepDirtyNodes(boolean keepDirtyNodes) {
-    this.keepDirtyNodes = keepDirtyNodes;
+    keptDirtyNodesVersion = keepDirtyNodes ? lastGraphVersion : null;
+  }
+
+  private boolean shouldKeepDirty(NodeEntry entry) {
+    return keptDirtyNodesVersion != null && entry.getVersion().atMost(keptDirtyNodesVersion);
   }
 
   @Override
@@ -265,14 +273,12 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
   @Override
   public final void deleteDirty(long versionAgeLimit, boolean keepChangePrunableNodes) {
     checkArgument(versionAgeLimit >= 0, versionAgeLimit);
-    if (keepDirtyNodes) {
-      return;
-    }
     Version threshold = IntVersion.of(lastGraphVersion.getVal() - versionAgeLimit);
 
     // An unenqueued dirty node was last changed in an earlier evaluation or in
     // the current graph version. With a zero window they are all eligible.
-    if (versionAgeLimit == 0 && !keepChangePrunableNodes) {
+    // The fast path stops tracking the keys, so it must not be taken while some of them are kept.
+    if (versionAgeLimit == 0 && !keepChangePrunableNodes && keptDirtyNodesVersion == null) {
       Set<SkyKey> dirtyKeys = progressReceiver.getAndClearUnenqueuedDirtyKeys();
       if (!dirtyKeys.isEmpty()) {
         dirtyKeys.addAll(valuesToDelete);
@@ -307,7 +313,7 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
               }
               NodeEntry entry = checkNotNull(graph.getIfPresent(skyKey), skyKey);
               checkState(entry.isDirty(), skyKey);
-              return entry.getVersion().atMost(threshold);
+              return !shouldKeepDirty(entry) && entry.getVersion().atMost(threshold);
             }));
   }
 
