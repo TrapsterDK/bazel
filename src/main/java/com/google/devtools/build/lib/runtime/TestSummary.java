@@ -36,6 +36,7 @@ import com.google.devtools.build.lib.buildeventstream.PathConverter;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.DetailedExitCode.DetailedExitCodeComparator;
+import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.util.io.AnsiTerminalPrinter.Mode;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.view.test.TestStatus.BlazeTestStatus;
@@ -665,13 +666,19 @@ public class TestSummary implements Comparable<TestSummary>, BuildEventWithOrder
     for (Path path : getFailedLogs()) {
       String uri = pathConverter.apply(path);
       if (uri != null) {
-        summaryBuilder.addFailed(BuildEventStreamProtos.File.newBuilder().setUri(uri).build());
+        summaryBuilder.addFailed(
+            BuildEventStreamProtos.File.newBuilder()
+                .setUri(StringEncoding.internalToUnicode(uri))
+                .build());
       }
     }
     for (Path path : getPassedLogs()) {
       String uri = pathConverter.apply(path);
       if (uri != null) {
-        summaryBuilder.addPassed(BuildEventStreamProtos.File.newBuilder().setUri(uri).build());
+        summaryBuilder.addPassed(
+            BuildEventStreamProtos.File.newBuilder()
+                .setUri(StringEncoding.internalToUnicode(uri))
+                .build());
       }
     }
     return GenericBuildEvent.protoChaining(this).setTestSummary(summaryBuilder.build()).build();

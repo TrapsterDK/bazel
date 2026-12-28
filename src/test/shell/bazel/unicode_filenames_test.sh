@@ -147,6 +147,47 @@ function test_utf8_source_artifact_in_bep() {
   expect_log '"name":"pkg/srcs/ünïcödë fïlë.txt"'
 }
 
+function test_utf8_target_in_bep() {
+  mkdir -p pkg
+  cat >pkg/BUILD <<'EOF'
+load(":defs.bzl", "my_rule")
+
+my_rule(
+    name = "ünïcödë",
+    tags = ["tag-ünïcödë"],
+)
+
+alias(
+    name = "alias",
+    actual = ":ünïcödë",
+)
+EOF
+  cat >pkg/defs.bzl <<'EOF'
+def _my_rule_impl(ctx):
+  out = ctx.actions.declare_file(ctx.label.name)
+  ctx.actions.run_shell(
+    outputs = [out],
+    command = 'touch "$1"',
+    arguments = [out.path, "arg-ünïcödë"],
+  )
+  return DefaultInfo(files = depset([out]))
+
+my_rule = rule(_my_rule_impl)
+EOF
+
+  bazel build --build_event_json_file="$TEST_log" \
+      --build_event_publish_all_actions //pkg:all 2>&1 || fail "Should build"
+
+  expect_log '"targetConfigured":{"label":"//pkg:ünïcödë"'
+  expect_log '"configured":{.*"tag":\["tag-ünïcödë"\]'
+  expect_log '"configured":{.*"actual":"//pkg:ünïcödë"'
+  expect_log '"targetCompleted":{"label":"//pkg:ünïcödë"'
+  expect_log '"completed":{.*"tag":\["tag-ünïcödë"\]'
+  expect_log '"action":{.*"label":"//pkg:ünïcödë"'
+  expect_log '"commandLine":\[.*"arg-ünïcödë"\]'
+  expect_log '"primaryOutput":{"uri":"[^"]*/pkg/ünïcödë"'
+}
+
 function test_utf8_filename_in_java_test() {
   add_rules_java "MODULE.bazel"
   touch WORKSPACE

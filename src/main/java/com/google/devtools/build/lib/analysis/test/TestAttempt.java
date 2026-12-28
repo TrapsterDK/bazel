@@ -30,6 +30,7 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventWithOrderConstra
 import com.google.devtools.build.lib.buildeventstream.GenericBuildEvent;
 import com.google.devtools.build.lib.buildeventstream.PathConverter;
 import com.google.devtools.build.lib.runtime.BuildEventStreamerUtils;
+import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.view.test.TestStatus.BlazeTestStatus;
 import com.google.devtools.build.lib.view.test.TestStatus.TestResultData;
@@ -272,7 +273,7 @@ public class TestAttempt implements BuildEventWithOrderConstraint {
         builder.addTestActionOutput(
             BuildEventStreamProtos.File.newBuilder()
                 .setName(file.getKey())
-                .setUri(uri)
+                .setUri(StringEncoding.internalToUnicode(uri))
                 .addAllPathPrefix(pathPrefix)
                 .build());
       }
