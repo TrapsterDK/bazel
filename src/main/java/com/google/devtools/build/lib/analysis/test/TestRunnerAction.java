@@ -553,6 +553,9 @@ public class TestRunnerAction extends AbstractAction
     // Not whether coverage is enabled in the configuration, so that a test that doesn't collect it
     // has the same key either way.
     fp.addBoolean(isCoverageMode());
+    // Whether coverage.dat is written by the test spawn or by a separate one, which don't always
+    // write the same contents.
+    fp.addBoolean(isCoverageMode() && splitCoveragePostProcessing);
     fp.addBoolean(testConfiguration.getZipUndeclaredTestOutputs());
     fp.addStringMap(getExecutionInfo());
     fp.addNullableString(unrunnableReason);

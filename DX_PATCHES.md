@@ -749,6 +749,11 @@ Not filed yet:
 - Match the alternatives in regex options such as `--remote_download_regex` without the regex engine.
   Each output is matched against that flag, which took 2.3% to 2.6% of the server's CPU time in a
   build with 22,973 remote cache hits. Now it takes 0.09%. Filed as #34080, PR #34081.
+- Don't run the coverage post-processing spawn of a test that has neither a merger nor an LLVM
+  collector (branch `dx-skip-empty-coverage-merge`). It only created an empty `coverage.dat`, which
+  Bazel now does itself. In one coverage run of rules_dx, that was 4,423 of 129,293 spawns.
+- Rerun a test with coverage when `--experimental_split_coverage_postprocessing` changes (same
+  branch). The flag was missing from the action key, so results from before the change were reused.
 
 Kept until the base has the upstream fix, which needs master code that the base lacks:
 
