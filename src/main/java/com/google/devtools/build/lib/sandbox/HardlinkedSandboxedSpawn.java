@@ -81,11 +81,8 @@ public class HardlinkedSandboxedSpawn extends AbstractContainerizingSandboxedSpa
    * Symlinks are resolved. If files is located on another disk, hardlink will fail and a copy will
    * be made instead. Throws IllegalArgumentException if source path is a subdirectory of target
    * path.
-   *
-   * @return whether {@code target} is a hard link to a regular file, rather than a copy or a
-   *     directory
    */
-  final boolean hardLinkRecursive(Path source, Path target) throws IOException {
+  private void hardLinkRecursive(Path source, Path target) throws IOException {
     FileStatus stat = source.stat(Symlinks.NOFOLLOW);
 
     if (stat.isSymbolicLink()) {
@@ -96,7 +93,6 @@ public class HardlinkedSandboxedSpawn extends AbstractContainerizingSandboxedSpa
     if (stat.isFile()) {
       try {
         source.createHardLink(target);
-        return true;
       } catch (IOException e) {
         if (sandboxDebug) {
           logger.atInfo().log(
@@ -115,7 +111,6 @@ public class HardlinkedSandboxedSpawn extends AbstractContainerizingSandboxedSpa
         hardLinkRecursive(entry, toPath);
       }
     }
-    return false;
   }
 
   @Override
