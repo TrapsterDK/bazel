@@ -702,6 +702,8 @@ Not filed yet:
 - Don't run the coverage post-processing spawn of a test that has neither a merger nor an LLVM
   collector (branch `dx-skip-empty-coverage-merge`). It only created an empty `coverage.dat`, which
   Bazel now does itself. In one coverage run of rules_dx, that was 4,423 of 129,293 spawns.
+- Rerun a test with coverage when `--experimental_split_coverage_postprocessing` changes (same
+  branch). The flag was missing from the action key, so results from before the change were reused.
 
 Kept until the base has the upstream fix, which needs master code that the base lacks:
 
