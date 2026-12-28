@@ -401,6 +401,8 @@ public class WindowsFileSystemTest {
     if (!targetExists) {
       target.createDirectory();
     }
+    assertThat(linkFs.supportsDirectorySymbolicLinksNatively(link.asFragment()))
+        .isEqualTo(createSymbolicLinks && createDirectorySymbolicLinks);
 
     // The VFS currently makes symlink targets absolute on Windows, so use NIO for the inner link.
     Files.createSymbolicLink(

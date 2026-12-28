@@ -1216,6 +1216,11 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
   }
 
   @Override
+  public boolean supportsDirectorySymbolicLinksNatively(PathFragment path) {
+    return fsForPath(path).supportsDirectorySymbolicLinksNatively(path);
+  }
+
+  @Override
   public boolean supportsHardLinksNatively(PathFragment path) {
     return fsForPath(path).supportsHardLinksNatively(path);
   }

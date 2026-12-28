@@ -81,6 +81,11 @@ public abstract class PathTransformingDelegateFileSystem extends FileSystem {
   }
 
   @Override
+  public boolean supportsDirectorySymbolicLinksNatively(PathFragment path) {
+    return delegateFs.supportsDirectorySymbolicLinksNatively(toDelegatePath(path));
+  }
+
+  @Override
   public boolean supportsHardLinksNatively(PathFragment path) {
     return delegateFs.supportsHardLinksNatively(toDelegatePath(path));
   }

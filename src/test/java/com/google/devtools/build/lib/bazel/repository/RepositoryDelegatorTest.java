@@ -157,6 +157,8 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
 
   private final Map<PathFragment, FetchAction> beforeRename = new ConcurrentHashMap<>();
 
+  private boolean directorySymlinksSupported = true;
+
   private interface FetchAction {
     void run() throws IOException;
   }
@@ -182,6 +184,11 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
       public void renameTo(PathFragment sourcePath, PathFragment targetPath) throws IOException {
         runOnce(beforeRename, sourcePath);
         super.renameTo(sourcePath, targetPath);
+      }
+
+      @Override
+      public boolean supportsDirectorySymbolicLinksNatively(PathFragment path) {
+        return directorySymlinksSupported;
       }
 
       private void runOnce(Map<PathFragment, FetchAction> actions, PathFragment path)
@@ -644,6 +651,22 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
 
     assertThat(cacheEntries(cachePath))
         .containsExactly(repo.resolveSymbolicLinks(), otherRepo.get().resolveSymbolicLinks());
+  }
+
+  @Test
+  public void fetch_doesNotUseAnEntryAddedWithAnotherTypeOfDirectorySymlinks() throws Exception {
+    Path cachePath = newRepoContentsCachePath();
+    Path repo =
+        fetchCachedRepo(setUpServerWithCachedRepo(scratch.dir("/symlink_outputbase"), cachePath));
+
+    directorySymlinksSupported = false;
+    Path repoWithJunctions =
+        fetchCachedRepo(setUpServerWithCachedRepo(scratch.dir("/junction_outputbase"), cachePath));
+
+    assertThat(cacheEntries(cachePath))
+        .containsExactly(repo.resolveSymbolicLinks(), repoWithJunctions.resolveSymbolicLinks());
+    assertThat(repo.resolveSymbolicLinks())
+        .isNotEqualTo(repoWithJunctions.resolveSymbolicLinks());
   }
 
   @Test

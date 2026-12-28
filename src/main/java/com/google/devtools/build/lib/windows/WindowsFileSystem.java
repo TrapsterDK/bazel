@@ -191,6 +191,11 @@ public class WindowsFileSystem extends JavaIoFileSystem {
   }
 
   @Override
+  public boolean supportsDirectorySymbolicLinksNatively(PathFragment path) {
+    return createSymbolicLinks && createDirectorySymbolicLinks;
+  }
+
+  @Override
   public boolean mayBeCaseOrNormalizationInsensitive() {
     return true;
   }

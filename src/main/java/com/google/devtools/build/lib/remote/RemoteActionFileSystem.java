@@ -284,6 +284,11 @@ public class RemoteActionFileSystem extends FileSystem {
   }
 
   @Override
+  public boolean supportsDirectorySymbolicLinksNatively(PathFragment path) {
+    return localFs.supportsDirectorySymbolicLinksNatively(path);
+  }
+
+  @Override
   public boolean supportsHardLinksNatively(PathFragment path) {
     return localFs.supportsHardLinksNatively(path);
   }

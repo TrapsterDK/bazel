@@ -144,14 +144,13 @@ public class RepositoryUtils {
     // doesn't.
     boolean fileSymlinksSupported =
         repoDir.getFileSystem().supportsSymbolicLinksNatively(repoDir.asFragment());
-    var unsupportedSymlinks = new TreeMap<Path, PathFragment>();
     // The contents of a repo retrieved from the remote repo contents cache are served from memory,
     // where a name only matches a directory entry with the exact same spelling. On disk, a symlink
     // can also resolve if its target is spelled differently, e.g. with different case on a
     // case-insensitive file system or as a short name on Windows. Such a symlink would be dangling
     // in a repo retrieved from the cache.
-    var misspelledSymlinks = new TreeMap<Path, PathFragment>();
     var directoryEntries = new HashMap<Path, ImmutableSet<String>>();
+    var originalTargets = new TreeMap<Path, PathFragment>();
     try {
       Collection<Path> symlinks = FileSystemUtils.traverseTree(repoDir, Path::isSymbolicLink);
       Path workspaceSymlinkUnderExternal = externalRepoRoot.getChild(WORKSPACE_SYMLINK_NAME);
@@ -161,12 +160,7 @@ public class RepositoryUtils {
       for (Path symlink : symlinks) {
         PathFragment target = symlink.readSymbolicLink();
         PathFragment originalTarget = target;
-        if (!fileSymlinksSupported && !resolvesToDirectory(symlink)) {
-          unsupportedSymlinks.put(symlink, originalTarget);
-        }
-        if (!isSpelledExactly(repoDir, symlink, target, directoryEntries)) {
-          misspelledSymlinks.put(symlink, originalTarget);
-        }
+        originalTargets.put(symlink, originalTarget);
         if (target.startsWith(workspace.asFragment())) {
           symlinksOutOfRepo.put(symlink, originalTarget);
           if (!replantSymlinksIntoMainRepo) {
@@ -258,16 +252,31 @@ public class RepositoryUtils {
       } else if (!symlinksOutOfRepo.isEmpty()) {
         remoteCacheObstacle =
             describeFirst(repoDir, symlinksOutOfRepo, "doesn't resolve within the repo");
-      } else if (!unsupportedSymlinks.isEmpty()) {
-        remoteCacheObstacle =
-            describeFirst(
-                repoDir,
-                unsupportedSymlinks,
-                "doesn't point to a directory, and this system doesn't support other symlinks");
       } else {
+        // Only follow symlinks now that all of them are known to stay within the repo: targets
+        // outside of it can be slow to access, e.g. on a network drive that isn't available.
+        var unsupportedSymlinks = new TreeMap<Path, PathFragment>();
+        var misspelledSymlinks = new TreeMap<Path, PathFragment>();
+        originalTargets.forEach(
+            (symlink, target) -> {
+              if (!fileSymlinksSupported && !resolvesToDirectory(symlink)) {
+                unsupportedSymlinks.put(symlink, target);
+              }
+              if (!isSpelledExactly(repoDir, symlink, target, directoryEntries)) {
+                misspelledSymlinks.put(symlink, target);
+              }
+            });
         remoteCacheObstacle =
             describeFirst(
-                repoDir, misspelledSymlinks, "doesn't spell its target like the file system does");
+                    repoDir,
+                    unsupportedSymlinks,
+                    "doesn't point to a directory, and this system doesn't support other symlinks")
+                .or(
+                    () ->
+                        describeFirst(
+                            repoDir,
+                            misspelledSymlinks,
+                            "doesn't spell its target like the file system does"));
       }
       return new ReplantSymlinksResult(
           describeFirst(repoDir, nonPortableSymlinks, "isn't portable"), remoteCacheObstacle);
