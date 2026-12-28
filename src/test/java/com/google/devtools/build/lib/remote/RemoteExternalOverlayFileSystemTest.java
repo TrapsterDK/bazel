@@ -20,6 +20,7 @@ import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.TimeUnit.MINUTES;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
@@ -46,20 +47,30 @@ import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.events.StoredEventHandler;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.remote.util.InMemoryCacheClient;
+import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.Dirent;
+import com.google.devtools.build.lib.vfs.FileStatus;
+import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
+import com.google.devtools.build.lib.vfs.JavaIoFileSystem;
+import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.lib.vfs.inmemoryfs.FileSystemSnapshot;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.build.skyframe.MemoizingEvaluator;
 import com.google.devtools.build.skyframe.SkyFunction;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
@@ -1598,41 +1609,87 @@ public final class RemoteExternalOverlayFileSystemTest {
   /** Injects a repo with the file {@code dir/data} and the symlink {@code link} to it. */
   private RemoteExternalOverlayFileSystem newOverlayWithDataFile(InMemoryFileSystem nativeFs)
       throws Exception {
+    return newOverlayWithDataFile(nativeFs, EXTERNAL_ROOT);
+  }
+
+  private RemoteExternalOverlayFileSystem newOverlayWithDataFile(
+      FileSystem nativeFs, PathFragment externalRoot) throws Exception {
+    return newOverlayWithRepo(
+        nativeFs, externalRoot, Map.of("dir/data", "contents"), Map.of("link", "dir/data"));
+  }
+
+  /** Injects a repo with the given files and symlinks, keyed by path. */
+  private RemoteExternalOverlayFileSystem newOverlayWithRepo(
+      FileSystem nativeFs,
+      PathFragment externalRoot,
+      Map<String, String> files,
+      Map<String, String> symlinks)
+      throws Exception {
     var digestUtil = new DigestUtil(SyscallCache.NO_CACHE, DigestHashFunction.SHA256);
-    var overlay = new RemoteExternalOverlayFileSystem(EXTERNAL_ROOT, nativeFs);
+    var overlay = new RemoteExternalOverlayFileSystem(externalRoot, nativeFs);
     var prefetcher = mock(AbstractActionInputPrefetcher.class);
     when(prefetcher.prefetchFilesInterruptibly(isNull(), any(), any(), any(), any()))
         .thenReturn(immediateVoidFuture());
     when(prefetcher.openRepoFileIfAvailable(any(), any())).thenCallRealMethod();
+    var cas = new HashMap<Digest, byte[]>();
+    var tree = Tree.newBuilder();
+    tree.setRoot(
+        buildDirectory(digestUtil, PathFragment.EMPTY_FRAGMENT, files, symlinks, cas, tree));
     overlay.beforeCommand(
-        new InMemoryCombinedCache(digestUtil),
+        new InMemoryCombinedCache(cas, digestUtil),
         prefetcher,
         new Reporter(),
         "build-request",
         "command",
         () -> mock(MemoizingEvaluator.class),
         Duration.ofMinutes(1));
-    var dir =
-        Directory.newBuilder()
-            .addFiles(
-                FileNode.newBuilder()
-                    .setName("data")
-                    .setDigest(digestUtil.compute("contents".getBytes(UTF_8))))
-            .build();
-    var tree =
-        Tree.newBuilder()
-            .setRoot(
-                Directory.newBuilder()
-                    .addDirectories(
-                        DirectoryNode.newBuilder()
-                            .setName("dir")
-                            .setDigest(digestUtil.compute(dir)))
-                    .addSymlinks(SymlinkNode.newBuilder().setName("link").setTarget("dir/data")))
-            .addChildren(dir)
-            .build();
-    assertThat(overlay.injectRemoteRepo(REPO, digestUtil.compute(tree), tree, "marker", env))
+    assertThat(
+            overlay.injectRemoteRepo(
+                REPO, digestUtil.compute(tree.build()), tree.build(), "marker", env))
         .isTrue();
     return overlay;
+  }
+
+  /** Returns the given directory and adds those below it to {@code tree}. */
+  private static Directory buildDirectory(
+      DigestUtil digestUtil,
+      PathFragment path,
+      Map<String, String> files,
+      Map<String, String> symlinks,
+      Map<Digest, byte[]> cas,
+      Tree.Builder tree) {
+    var directory = Directory.newBuilder();
+    var subdirectories = new TreeSet<String>();
+    for (var entry : files.entrySet()) {
+      var file = PathFragment.create(entry.getKey());
+      if (!file.startsWith(path)) {
+        continue;
+      }
+      String name = file.getSegment(path.segmentCount());
+      if (file.segmentCount() > path.segmentCount() + 1) {
+        subdirectories.add(name);
+        continue;
+      }
+      byte[] contents = entry.getValue().getBytes(UTF_8);
+      var digest = digestUtil.compute(contents);
+      cas.put(digest, contents);
+      directory.addFiles(FileNode.newBuilder().setName(name).setDigest(digest));
+    }
+    for (var entry : symlinks.entrySet()) {
+      var link = PathFragment.create(entry.getKey());
+      if (link.getParentDirectory().equals(path)) {
+        directory.addSymlinks(
+            SymlinkNode.newBuilder().setName(link.getBaseName()).setTarget(entry.getValue()));
+      }
+    }
+    for (String name : subdirectories) {
+      var subdirectory =
+          buildDirectory(digestUtil, path.getChild(name), files, symlinks, cas, tree);
+      tree.addChildren(subdirectory);
+      directory.addDirectories(
+          DirectoryNode.newBuilder().setName(name).setDigest(digestUtil.compute(subdirectory)));
+    }
+    return directory.build();
   }
 
   private static void writeDataFile(InMemoryFileSystem nativeFs, String contents)
@@ -1641,6 +1698,202 @@ public final class RemoteExternalOverlayFileSystemTest {
     file.getParentDirectory().createDirectoryAndParents();
     FileSystemUtils.writeContent(file, UTF_8, contents);
     file.setExecutable(false);
+  }
+
+  /** Returns an external directory in a file system whose symlinks the OS resolves. */
+  private static Path createExternalRootOnDisk() throws Exception {
+    // Symlinks on Windows never have a target that isn't normalized.
+    assumeTrue(OS.getCurrent() != OS.WINDOWS);
+    var externalRoot =
+        TestUtils.createUniqueTmpDir(new JavaIoFileSystem(DigestHashFunction.SHA256))
+            .getChild("external");
+    externalRoot.createDirectory();
+    return externalRoot;
+  }
+
+  private static void createSymlink(Path link, String target) throws IOException {
+    link.getParentDirectory().createDirectoryAndParents();
+    Files.createSymbolicLink(
+        java.nio.file.Path.of(link.getPathString()), java.nio.file.Path.of(target));
+  }
+
+  @Test
+  public void read_targetThroughDirectorySymlink_followedLikeTheOsDoes() throws Exception {
+    var root = createExternalRootOnDisk();
+    root.getRelative("other/a/b/dir").createDirectoryAndParents();
+    root.getRelative("other/repo/dir").createDirectoryAndParents();
+    FileSystemUtils.writeContent(root.getRelative("other/repo/dir/data"), UTF_8, "native file");
+    createSymlink(root.getRelative("native/sub/dirlink"), "../../other/a/b/dir");
+    createSymlink(root.getRelative("native/sub/cached"), "dirlink/../../../../repo/dir/data");
+    // The normalized target is in the cached repo, but the actual one isn't.
+    createSymlink(root.getRelative("native/sub/local"), "dirlink/../../../repo/dir/data");
+    var overlay = newOverlayWithDataFile(root.getFileSystem(), root.asFragment());
+    try {
+      var sub = overlay.getPath(root.asFragment()).getRelative("native/sub");
+      assertThat(FileSystemUtils.readContent(sub.getChild("cached"), UTF_8)).isEqualTo("contents");
+      assertThat(FileSystemUtils.readContent(sub.getChild("local"), UTF_8))
+          .isEqualTo("native file");
+
+      overlay.ensureMaterialized(RepositoryName.create("native"), /* requester= */ null);
+
+      assertThat(root.getChild(REPO.getMarkerFileName()).exists()).isTrue();
+    } finally {
+      overlay.afterCommand();
+    }
+  }
+
+  @Test
+  public void read_targetThroughDirectorySymlinkInCachedRepo_followedLikeTheOsDoes()
+      throws Exception {
+    var root = createExternalRootOnDisk();
+    createSymlink(root.getRelative("native/link"), "../repo/lib64/../share/x");
+    createSymlink(root.getRelative("native/missing"), "../repo/missing/../share/x");
+    var overlay =
+        newOverlayWithRepo(
+            root.getFileSystem(),
+            root.asFragment(),
+            Map.of("usr/lib64/lib", "", "usr/share/x", "usr/share", "share/x", "share"),
+            Map.of("lib64", "usr/lib64"));
+    try {
+      var nativeRepo = overlay.getPath(root.asFragment()).getChild("native");
+      assertThat(FileSystemUtils.readContent(nativeRepo.getChild("link"), UTF_8))
+          .isEqualTo("usr/share");
+      assertThat(nativeRepo.getChild("missing").exists()).isFalse();
+    } finally {
+      overlay.afterCommand();
+    }
+  }
+
+  @Test
+  public void read_targetPassingThroughCachedRepo_resolvedAndMaterialized() throws Exception {
+    var root = createExternalRootOnDisk();
+    root.getChild("other").createDirectory();
+    FileSystemUtils.writeContent(root.getRelative("other/file"), UTF_8, "native file");
+    createSymlink(root.getRelative("native/link"), "../repo/dir/../../other/file");
+    var overlay = newOverlayWithDataFile(root.getFileSystem(), root.asFragment());
+    try {
+      var link = overlay.getPath(root.asFragment()).getRelative("native/link");
+      assertThat(FileSystemUtils.readContent(link, UTF_8)).isEqualTo("native file");
+
+      overlay.ensureMaterialized(RepositoryName.create("native"), /* requester= */ null);
+
+      assertThat(root.getChild(REPO.getMarkerFileName()).exists()).isTrue();
+    } finally {
+      overlay.afterCommand();
+    }
+  }
+
+  @Test
+  public void symlinkOutsideOfExternalDirectory_leadsIntoCachedRepo() throws Exception {
+    var nativeFs = new InMemoryFileSystem(DigestHashFunction.SHA256);
+    var overlay = newOverlayWithDataFile(nativeFs);
+    try {
+      var outsideLink = nativeFs.getPath("/outside/dir/link");
+      outsideLink.getParentDirectory().createDirectoryAndParents();
+      outsideLink.createSymbolicLink(REPO_DIR.getRelative("dir/data"));
+      var link = nativeFs.getPath(EXTERNAL_ROOT.getRelative("native/link"));
+      link.getParentDirectory().createDirectoryAndParents();
+      link.createSymbolicLink(outsideLink.asFragment());
+
+      assertThat(overlay.getPath(link.asFragment()).exists()).isTrue();
+
+      overlay.ensureMaterialized(RepositoryName.create("native"), /* requester= */ null);
+
+      assertThat(nativeFs.getPath(EXTERNAL_ROOT.getChild(REPO.getMarkerFileName())).exists())
+          .isTrue();
+    } finally {
+      overlay.afterCommand();
+    }
+  }
+
+  @Test
+  public void read_repoOutsideOfExternalDirectory_checksParentsOnce() throws Exception {
+    var stats = new ArrayList<PathFragment>();
+    var nativeFs =
+        new InMemoryFileSystem(DigestHashFunction.SHA256) {
+          @Override
+          public FileStatus statIfFound(PathFragment path, boolean followSymlinks)
+              throws IOException {
+            stats.add(path);
+            return super.statIfFound(path, followSymlinks);
+          }
+        };
+    var overlay = newOverlayWithDataFile(nativeFs);
+    try {
+      var entry = nativeFs.getPath("/cache/contents/entry");
+      entry.createDirectoryAndParents();
+      FileSystemUtils.writeContent(entry.getChild("file"), UTF_8, "");
+      var repo = EXTERNAL_ROOT.getChild("locally_cached");
+      nativeFs.getPath(repo).createSymbolicLink(entry.asFragment());
+
+      for (int i = 0; i < 3; i++) {
+        assertThat(overlay.getPath(repo.getChild("file")).exists()).isTrue();
+      }
+
+      assertThat(stats.stream().filter(PathFragment.create("/cache/contents")::equals)).hasSize(1);
+    } finally {
+      overlay.afterCommand();
+    }
+  }
+
+  @Test
+  public void read_symlinkToAncestorOfExternalDirectory_reachesCachedRepo() throws Exception {
+    var nativeFs = new InMemoryFileSystem(DigestHashFunction.SHA256);
+    var overlay = newOverlayWithDataFile(nativeFs);
+    try {
+      var nativeRepo = nativeFs.getPath(EXTERNAL_ROOT.getChild("native"));
+      nativeRepo.createDirectoryAndParents();
+      nativeRepo.getChild("absolute").createSymbolicLink(PathFragment.create("/output"));
+      nativeRepo.getChild("relative").createSymbolicLink(PathFragment.create("../.."));
+
+      for (var prefix : ImmutableList.of("absolute", "relative")) {
+        var data =
+            overlay.getPath(
+                EXTERNAL_ROOT.getRelative("native/" + prefix + "/external/repo/dir/data"));
+        assertThat(data.exists()).isTrue();
+      }
+    } finally {
+      overlay.afterCommand();
+    }
+  }
+
+  @Test
+  public void readSymbolicLinkRaw_throughSymlinkIntoCachedRepo() throws Exception {
+    var nativeFs = new InMemoryFileSystem(DigestHashFunction.SHA256);
+    var overlay = newOverlayWithDataFile(nativeFs);
+    try {
+      var dirlink = nativeFs.getPath(EXTERNAL_ROOT.getRelative("native/dirlink"));
+      dirlink.getParentDirectory().createDirectoryAndParents();
+      dirlink.createSymbolicLink(PathFragment.create("../repo"));
+      var repo = overlay.getPath(dirlink.asFragment());
+
+      assertThat(overlay.readSymbolicLinkRaw(repo.getChild("link").asFragment()))
+          .isEqualTo("dir/data");
+    } finally {
+      overlay.afterCommand();
+    }
+  }
+
+  @Test
+  public void ensureMaterialized_symlinkThroughDirectorySymlink_materializesTargetRepo()
+      throws Exception {
+    var nativeFs = new InMemoryFileSystem(DigestHashFunction.SHA256);
+    var overlay = newOverlayWithDataFile(nativeFs);
+    try {
+      var dirlink = nativeFs.getPath(EXTERNAL_ROOT.getRelative("other/dirlink"));
+      dirlink.getParentDirectory().createDirectoryAndParents();
+      dirlink.createSymbolicLink(PathFragment.create("../repo"));
+      var link = nativeFs.getPath(EXTERNAL_ROOT.getRelative("native/link"));
+      link.getParentDirectory().createDirectoryAndParents();
+      link.createSymbolicLink(PathFragment.create("../other/dirlink/dir/data"));
+
+      overlay.ensureMaterialized(RepositoryName.create("native"), /* requester= */ null);
+
+      assertThat(nativeFs.getPath(EXTERNAL_ROOT.getChild(REPO.getMarkerFileName())).exists())
+          .isTrue();
+    } finally {
+      overlay.afterCommand();
+    }
   }
 
   @Test

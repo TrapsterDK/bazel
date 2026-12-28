@@ -23,10 +23,12 @@ import static com.google.devtools.build.lib.util.StringUtilities.bytesCountToDis
 
 import build.bazel.remote.execution.v2.Digest;
 import build.bazel.remote.execution.v2.Tree;
+import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSortedSet;
 import com.google.common.collect.Iterables;
+import com.google.common.collect.Lists;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.ListeningExecutorService;
@@ -76,6 +78,7 @@ import java.io.OutputStream;
 import java.nio.channels.SeekableByteChannel;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -147,6 +150,11 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
   // leave subtrees of the repo materialized before incomplete or stale.
   private final ConcurrentHashMap<String, AtomicLong> repoGenerations = new ConcurrentHashMap<>();
   private final AtomicLong externalDirectoryGeneration = new AtomicLong();
+
+  // Directories outside the external directory that symlinks in repos lead through, such as those of
+  // the local repo contents cache. Remembering them for the rest of the command keeps reads of such
+  // repos from checking each of them for being a symlink again and again.
+  private final Set<PathFragment> outsideDirectories = ConcurrentHashMap.newKeySet();
 
   // Per-build information that is set in beforeCommand and cleared in afterCommand.
   @Nullable private CombinedCache cache;
@@ -230,6 +238,7 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
     // The materialized files may be modified or deleted between commands.
     materializedSubtrees.clear();
     repoGenerations.clear();
+    outsideDirectories.clear();
     // The evaluator may have been replaced during the command.
     invalidateRepoDirectories(evaluator.get(), reposWithLostFiles);
     reposWithLostFiles.clear();
@@ -649,39 +658,17 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
       switch (dirent.getType()) {
         case DIRECTORY -> materializeSymlinkTargetReposBelow(child, requester);
         case SYMLINK -> {
-          PathFragment target = resolveNativeSymlinkIntoMemory(child);
-          if (target != null) {
-            ensureMaterialized(
-                RepositoryName.createUnvalidated(target.getSegment(externalDirectorySegmentCount)),
-                requester);
+          // The OS needs all repos on the way to the target, not just the one the target is in.
+          var reposInMemory = new LinkedHashSet<String>();
+          var unused =
+              resolveThroughMemory(child.asFragment(), /* followLast= */ true, reposInMemory);
+          for (String repoName : reposInMemory) {
+            ensureMaterialized(RepositoryName.createUnvalidated(repoName), requester);
           }
         }
         default -> {}
       }
     }
-  }
-
-  /**
-   * Returns the path served from memory that the given native symlink points to, possibly through
-   * further native symlinks, or null if it doesn't point into memory.
-   */
-  @Nullable
-  private PathFragment resolveNativeSymlinkIntoMemory(Path nativeSymlink) throws IOException {
-    PathFragment current = nativeSymlink.asFragment();
-    Set<PathFragment> visited = new HashSet<>();
-    while (visited.add(current)) {
-      if (fsForPath(current) == externalFs) {
-        return current;
-      }
-      Path path = nativeFs.getPath(current);
-      FileStatus status = path.statIfFound(Symlinks.NOFOLLOW);
-      if (status == null || !status.isSymbolicLink()) {
-        return null;
-      }
-      PathFragment target = path.readSymbolicLink();
-      current = target.isAbsolute() ? target : current.getParentDirectory().getRelative(target);
-    }
-    return null;
   }
 
   private interface Materialization {
@@ -1087,8 +1074,7 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
    * because its repo rule created them from labels of that repo, which also excludes the native repo
    * itself from the cache. The native file system finds such a symlink dangling or, if some files of
    * the target have been prefetched, pointing to an incomplete directory, so a native path in the
-   * external directory is read where its symlinks lead. Paths that resolve natively are read as
-   * given, since the native file system may resolve raw symlink targets differently.
+   * external directory is read where its symlinks lead. All other paths are read as given.
    *
    * @param followLast whether the read follows a symlink at the end of the path
    */
@@ -1097,61 +1083,81 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
     if (fs == externalFs || markerFileContents.isEmpty() || !path.startsWith(externalDirectory)) {
       return read.apply(fs, path);
     }
-    PathFragment resolved = resolveIntoMemory(path, followLast);
-    return resolved != null ? read.apply(externalFs, resolved) : read.apply(fs, path);
+    PathFragment resolved = resolveThroughMemory(path, followLast, new LinkedHashSet<>());
+    return resolved != null ? read.apply(fsForPath(resolved), resolved) : read.apply(fs, path);
   }
 
   /**
-   * Returns the path in a repo served from memory that the given native path below the external
-   * directory resolves to through symlinks, or null if it doesn't resolve into memory.
+   * Resolves the given native path below the external directory the way the OS would if all repos
+   * served from memory were on disk: component by component, with {@code ..} leading to the parent
+   * of the directory that has actually been reached.
    *
-   * <p>Symlinks are followed by their normalized targets, which is how Bazel resolves them
-   * everywhere else, but the native file system resolves a target such as {@code dirlink/../file}
-   * against the directory {@code dirlink} points to rather than the one it lies in. A symlink that
-   * resolves natively is thus only followed if its normalized target is the same file.
+   * @param followLast whether to follow a symlink at the end of the path
+   * @param reposInMemory receives the names of the repos served from memory that are passed through
+   * @return the resolved path or, if the path doesn't exist, the first missing path on the way.
+   *     Null if the native file system can resolve the path itself as no repo served from memory is
+   *     involved, or if the path can't be resolved for another reason than a missing file.
    */
   @Nullable
-  private PathFragment resolveIntoMemory(PathFragment path, boolean followLast) {
+  private PathFragment resolveThroughMemory(
+      PathFragment path, boolean followLast, Set<String> reposInMemory) {
     try {
+      // Free of symlinks below the external directory and outside of it. The external directory
+      // itself is assumed to be canonical.
       PathFragment current = externalDirectory;
-      PathFragment remaining = path.relativeTo(externalDirectory);
+      var remaining = new ArrayDeque<>(path.relativeTo(externalDirectory).splitToListOfSegments());
       int symlinksFollowed = 0;
       while (!remaining.isEmpty()) {
-        current = current.getChild(remaining.getSegment(0));
-        remaining = remaining.subFragment(1);
-        if (fsForPath(current) == externalFs) {
-          return current.getRelative(remaining);
-        }
-        if (remaining.isEmpty() && !followLast) {
-          return null;
-        }
-        FileStatus status = nativeFs.statIfFound(current, /* followSymlinks= */ false);
-        if (status == null) {
-          return null;
-        }
-        if (!status.isSymbolicLink()) {
+        String segment = remaining.pop();
+        if (segment.equals(".")) {
           continue;
         }
-        if (++symlinksFollowed > MAX_SYMLINKS) {
-          return null;
+        if (segment.equals("..")) {
+          PathFragment parent = current.getParentDirectory();
+          current = parent != null ? parent : current;
+          continue;
         }
-        PathFragment target = nativeFs.readSymbolicLink(current);
-        PathFragment resolvedTarget =
-            target.isAbsolute() ? target : current.getParentDirectory().getRelative(target);
-        FileStatus nativeStatus = nativeFs.statIfFound(current, /* followSymlinks= */ true);
-        if (nativeStatus != null) {
-          FileStatus targetStatus = nativeFs.statIfFound(resolvedTarget, /* followSymlinks= */ true);
-          if (targetStatus == null || targetStatus.getNodeId() != nativeStatus.getNodeId()) {
-            return null;
+        current = current.getChild(segment);
+        if (externalDirectory.startsWith(current) || outsideDirectories.contains(current)) {
+          continue;
+        }
+        FileSystem fs = fsForPath(current);
+        if (fs == externalFs) {
+          reposInMemory.add(current.getSegment(externalDirectorySegmentCount));
+        }
+        if (remaining.isEmpty() && !followLast) {
+          break;
+        }
+        FileStatus status = fs.statIfFound(current, /* followSymlinks= */ false);
+        if (status == null) {
+          break;
+        }
+        if (status.isDirectory()) {
+          if (!current.startsWith(externalDirectory)) {
+            outsideDirectories.add(current);
           }
+          continue;
         }
-        if (!resolvedTarget.startsWith(externalDirectory)) {
+        if (!status.isSymbolicLink()) {
+          if (remaining.isEmpty()) {
+            break;
+          }
           return null;
         }
-        current = externalDirectory;
-        remaining = resolvedTarget.relativeTo(externalDirectory).getRelative(remaining);
+        if (++symlinksFollowed > AbstractActionInputPrefetcher.MAX_SYMLINKS_OF_ANY_OS) {
+          return null;
+        }
+        String rawTarget = fs.readSymbolicLinkRaw(current);
+        PathFragment target = PathFragment.create(rawTarget);
+        // Windows normalizes the targets of symlinks itself.
+        List<String> targetSegments =
+            OS.getCurrent() == OS.WINDOWS
+                ? target.splitToListOfSegments()
+                : Splitter.on('/').omitEmptyStrings().splitToList(rawTarget);
+        current = target.isAbsolute() ? target.subFragment(0, 0) : current.getParentDirectory();
+        Lists.reverse(targetSegments).forEach(remaining::push);
       }
-      return null;
+      return reposInMemory.isEmpty() ? null : current;
     } catch (IOException e) {
       // The path doesn't resolve at all, which its own backing file system reports.
       return null;
@@ -1275,7 +1281,7 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
 
   @Override
   public String readSymbolicLinkRaw(PathFragment path) throws IOException {
-    return fsForPath(path).readSymbolicLinkRaw(path);
+    return read(path, /* followLast= */ false, (fs, p) -> fs.readSymbolicLinkRaw(p));
   }
 
   @Override
