@@ -1899,6 +1899,22 @@ public final class RemoteExternalOverlayFileSystemTest {
   }
 
   @Test
+  public void getxattr_fileInCachedRepo_returnsNull() throws Exception {
+    var nativeFs = new InMemoryFileSystem(DigestHashFunction.SHA256);
+    var overlay = newOverlayWithDataFile(nativeFs);
+    try {
+      var dirlink = nativeFs.getPath(EXTERNAL_ROOT.getRelative("native/dirlink"));
+      dirlink.getParentDirectory().createDirectoryAndParents();
+      dirlink.createSymbolicLink(PathFragment.create("../repo"));
+      var repo = overlay.getPath(dirlink.asFragment());
+
+      assertThat(repo.getRelative("dir/data").getxattr("user.attribute")).isNull();
+    } finally {
+      overlay.afterCommand();
+    }
+  }
+
+  @Test
   public void copyFile_symlinkIntoCachedRepo_copiesContents() throws Exception {
     var root = createExternalRootOnDisk();
     createSymlink(root.getRelative("native/link"), "../repo/dir/data");
@@ -1910,6 +1926,20 @@ public final class RemoteExternalOverlayFileSystemTest {
 
       assertThat(FileSystemUtils.readContent(root.getRelative("native/copy"), UTF_8))
           .isEqualTo("contents");
+    } finally {
+      overlay.afterCommand();
+    }
+  }
+
+  @Test
+  public void readdir_symlinkToSpecialFile_hasUnknownType() throws Exception {
+    var root = createExternalRootOnDisk();
+    createSymlink(root.getRelative("native/null"), "/dev/null");
+    var overlay = newOverlayWithDataFile(root.getFileSystem(), root.asFragment());
+    try {
+      assertThat(
+              overlay.getPath(root.asFragment()).getChild("native").readdir(Symlinks.FOLLOW))
+          .containsExactly(new Dirent("null", Dirent.Type.UNKNOWN));
     } finally {
       overlay.afterCommand();
     }

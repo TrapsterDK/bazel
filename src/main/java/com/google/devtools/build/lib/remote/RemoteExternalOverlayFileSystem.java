@@ -1487,17 +1487,7 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
     } catch (FileSymlinkLoopException e) {
       status = null;
     }
-    Dirent.Type type;
-    if (status == null) {
-      type = Dirent.Type.UNKNOWN;
-    } else if (status.isFile()) {
-      type = Dirent.Type.FILE;
-    } else if (status.isDirectory()) {
-      type = Dirent.Type.DIRECTORY;
-    } else {
-      type = Dirent.Type.UNKNOWN;
-    }
-    return new Dirent(entry.getName(), type);
+    return new Dirent(entry.getName(), direntFromStat(status));
   }
 
   @Override
