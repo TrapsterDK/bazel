@@ -21,6 +21,7 @@ import static org.mockito.Mockito.spy;
 
 import com.google.common.io.BaseEncoding;
 import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache.KeyType;
+import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache.CheaperCache;
 import com.google.devtools.build.lib.clock.JavaClock;
 import com.google.devtools.build.lib.server.IdleTask;
 import com.google.devtools.build.lib.testutil.ExternalFileSystemLock;
@@ -44,6 +45,7 @@ import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
 import org.junit.Before;
@@ -139,11 +141,90 @@ public class DownloadCacheTest {
     Path entry = keyType.getCachePath(cache).getChild(hash);
 
     try (var use = diskCache.useEntry(entry)) {
-      diskCache.freeSpace(Long.MAX_VALUE);
+      diskCache.createFreeSpaceCheck().freeSpace(Long.MAX_VALUE);
       assertThat(entry.exists()).isTrue();
     }
-    diskCache.freeSpace(Long.MAX_VALUE);
+    diskCache.createFreeSpaceCheck().freeSpace(Long.MAX_VALUE);
 
+    assertThat(entry.exists()).isFalse();
+  }
+
+  private Path newDiskCachePath() {
+    return new JavaIoFileSystem(digestHashFunction).getPath(tmp.getRoot().getPath());
+  }
+
+  private Path addEntry(Path cache, String hashDigit, int size, long mtimeNanos)
+      throws IOException {
+    Path entry = keyType.getCachePath(cache).getChild(hashDigit.repeat(64));
+    entry.createDirectoryAndParents();
+    Path file = entry.getChild(DownloadCache.DEFAULT_CACHE_FILENAME);
+    FileSystemUtils.writeContent(file, new byte[size]);
+    file.setLastModifiedTimeNanos(mtimeNanos);
+    return entry;
+  }
+
+  @Test
+  public void freeSpaceCheck_doesNotDeleteAgainForSpaceThatIsFreedLate() throws Exception {
+    Path cache = newDiskCachePath();
+    Path first = addEntry(cache, "a", 1000, 100);
+    Path second = addEntry(cache, "b", 1000, 200);
+    Path third = addEntry(cache, "c", 1000, 300);
+    DownloadCache diskCache = new DownloadCache();
+    diskCache.setPath(cache);
+    var usable = new AtomicLong(1000);
+    CheaperCache check = diskCache.createFreeSpaceCheck(path -> usable.get());
+
+    check.freeSpace(2000);
+    check.freeSpace(2000);
+    assertThat(first.exists()).isFalse();
+    assertThat(second.exists()).isTrue();
+
+    // The command used up more space.
+    usable.set(500);
+    check.freeSpace(2000);
+    assertThat(second.exists()).isFalse();
+    assertThat(third.exists()).isTrue();
+
+    // The next command starts over.
+    diskCache.createFreeSpaceCheck(path -> usable.get()).freeSpace(2000);
+    assertThat(third.exists()).isFalse();
+  }
+
+  @Test
+  public void freeSpaceCheck_leavesItToAServerThatIsFreeingSpace() throws Exception {
+    Path cache = newDiskCachePath();
+    Path entry = addEntry(cache, "a", 1000, 100);
+    DownloadCache diskCache = new DownloadCache();
+    diskCache.setPath(cache);
+    CheaperCache check = diskCache.createFreeSpaceCheck(path -> 0);
+
+    try (var lock =
+        ExternalFileSystemLock.getExclusive(cache.getChild(DownloadCache.FREE_SPACE_LOCK_PATH))) {
+      check.freeSpace(1000);
+      assertThat(entry.exists()).isTrue();
+    }
+    check.freeSpace(1000);
+
+    assertThat(entry.exists()).isFalse();
+  }
+
+  @Test
+  public void freeSpaceCheck_givesUpUntilTheNextCommandIfItFails() throws Exception {
+    Path cache = newDiskCachePath();
+    Path entry = addEntry(cache, "a", 1000, 100);
+    DownloadCache diskCache = new DownloadCache();
+    diskCache.setPath(cache);
+    CheaperCache check = diskCache.createFreeSpaceCheck(path -> 0);
+    // Can't be opened as a file, like any file in a cache that isn't writable.
+    Path lockPath = cache.getChild(DownloadCache.FREE_SPACE_LOCK_PATH);
+    lockPath.createDirectory();
+
+    assertThrows(IOException.class, () -> check.freeSpace(1000));
+    lockPath.delete();
+    check.freeSpace(1000);
+    assertThat(entry.exists()).isTrue();
+
+    diskCache.createFreeSpaceCheck(path -> 0).freeSpace(1000);
     assertThat(entry.exists()).isFalse();
   }
 

@@ -709,9 +709,11 @@ Not filed yet:
   download cache too, which can be another one and is also checked if the repo contents cache is
   disabled. The check runs before each fetch, before and after each download and when a command adds
   a repo to the repo contents cache. It deletes the least recently used files of `--repository_cache`
-  before any repo, and doesn't count those that are hard linked elsewhere as freed. Fetching large
-  repos could fill a disk within one command. Belongs to #33899; the part for the download cache
-  needs the garbage collection of #33000.
+  before any repo, and doesn't count those that are hard linked elsewhere as freed. Space that a check
+  freed and the file system doesn't report yet counts for the later checks of the command, only one
+  server at a time frees space, and a download cache that can't be written to is tried once per
+  command. Fetching large repos could fill a disk within one command. Belongs to #33899; the part for
+  the download cache needs the garbage collection of #33000.
 - Write strings to the build event protocol as Unicode: labels (also of alias targets, aspects and
   test suites), target patterns, packages, tags, output groups, primary outputs, output URIs and
   command lines. Non-ASCII names were encoded twice. The open #32111 covers the same fields; drop

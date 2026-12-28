@@ -2692,6 +2692,36 @@ public final class LocalRepoContentsCacheTest {
   }
 
   @Test
+  public void freeSpaceDuringCommand_doesNotDeleteAgainForSpaceThatIsFreedLate()
+      throws Exception {
+    var cachePath = newCachePath();
+    var first = addSizedRepo(cachePath, "a", 1000, 100);
+    var second = addSizedRepo(cachePath, "b", 1000, 200);
+    var third = addSizedRepo(cachePath, "c", 1000, 300);
+    var cache = newCache(cachePath);
+    var usable = new AtomicLong(1000);
+    cache.setUsableSpace(path -> usable.get());
+    cache.setMinFreeSpace(2000, minFreeSpace -> {});
+
+    cache.freeSpaceDuringCommand();
+    cache.freeSpaceDuringCommand();
+    assertThat(first.exists()).isFalse();
+    assertThat(second.exists()).isTrue();
+
+    // The command used up more space.
+    usable.set(500);
+    cache.freeSpaceDuringCommand();
+    cache.createFreeSpaceIdleTask(2000).run();
+    assertThat(second.exists()).isFalse();
+    assertThat(third.exists()).isTrue();
+
+    // The next command starts over.
+    cache.setMinFreeSpace(2000, minFreeSpace -> {});
+    cache.freeSpaceDuringCommand();
+    assertThat(third.exists()).isFalse();
+  }
+
+  @Test
   public void freeSpace_checksTheCheaperCacheOnAnotherDisk() throws Exception {
     var cachePath = newCachePath();
     var repo = addSizedRepo(cachePath, "a", 1000, 100);

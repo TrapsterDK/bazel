@@ -369,6 +369,9 @@ public final class LocalRepoContentsCache {
   @GuardedBy("freeSpaceDuringCommandLock")
   private boolean nothingLeftToDelete;
 
+  @GuardedBy("freeSpaceDuringCommandLock")
+  private UnreportedFreeSpace unreportedFreeSpace = new UnreportedFreeSpace();
+
   /** A cache whose entries are deleted before entries of this cache to free disk space. */
   @FunctionalInterface
   public interface CheaperCache {
@@ -385,7 +388,6 @@ public final class LocalRepoContentsCache {
 
   /** Returns how many bytes this process can still write to the file system of a path. */
   @FunctionalInterface
-  @VisibleForTesting
   interface UsableSpace {
     long of(Path path) throws IOException;
   }
@@ -601,6 +603,7 @@ public final class LocalRepoContentsCache {
     freeSpaceDuringCommandLock.lock();
     try {
       nothingLeftToDelete = false;
+      unreportedFreeSpace = new UnreportedFreeSpace();
     } finally {
       freeSpaceDuringCommandLock.unlock();
     }
@@ -1594,14 +1597,21 @@ public final class LocalRepoContentsCache {
 
       @Override
       public void run() throws InterruptedException, IdleTaskException {
-        freeSpaceInCheaperCache(minFreeSpace);
-        if (root == null) {
-          return;
-        }
+        freeSpaceDuringCommandLock.lockInterruptibly();
         try {
-          var unused = freeSpace(minFreeSpace);
+          try {
+            freeSpaceInCheaperCache(minFreeSpace);
+            if (root != null) {
+              var unused = freeSpace(minFreeSpace);
+            }
+          } finally {
+            // This was the last check of the command.
+            unreportedFreeSpace = new UnreportedFreeSpace();
+          }
         } catch (IOException e) {
           throw new IdleTaskException(e);
+        } finally {
+          freeSpaceDuringCommandLock.unlock();
         }
       }
     };
@@ -1690,9 +1700,10 @@ public final class LocalRepoContentsCache {
    *
    * @return false if too little is free although this deleted all entries that it may
    */
+  @GuardedBy("freeSpaceDuringCommandLock")
   private boolean freeSpace(long minFreeSpace) throws InterruptedException, IOException {
     root.createDirectoryAndParents();
-    if (usableSpace.of(root) >= minFreeSpace) {
+    if (unreportedFreeSpace.missing(minFreeSpace, usableSpace.of(root)) == 0) {
       setMissingSpace(minFreeSpace, 0);
       return true;
     }
@@ -1704,7 +1715,7 @@ public final class LocalRepoContentsCache {
       }
       deleteTrash(trashDir);
       long usableAtStart = usableSpace.of(root);
-      long missing = missingSpace(minFreeSpace, usableAtStart, usableAtStart, 0);
+      long missing = unreportedFreeSpace.missing(minFreeSpace, usableAtStart);
       if (missing == 0) {
         setMissingSpace(minFreeSpace, 0);
         return true;
@@ -1713,7 +1724,7 @@ public final class LocalRepoContentsCache {
           "Deleting %d bytes of least recently used repo contents cache entries, since less than %d"
               + " bytes are free",
           missing, minFreeSpace);
-      long deleted = 0;
+      long deleted = unreportedFreeSpace.bytes();
       var leases = new LeaseReader(root.getChild(LEASES_PATH));
       Instant countStart = linkCountStart();
       for (CachedContents contents :
@@ -1730,7 +1741,9 @@ public final class LocalRepoContentsCache {
         // A new command interrupts this, so free the space of these before the next ones.
         deleteTrash(trashDir);
         deleted += size;
-        missing = missingSpace(minFreeSpace, usableAtStart, usableSpace.of(root), deleted);
+        long usable = usableSpace.of(root);
+        missing = missingSpace(minFreeSpace, usableAtStart, usable, deleted);
+        unreportedFreeSpace.update(minFreeSpace, usable, missing);
         if (missing == 0) {
           setMissingSpace(minFreeSpace, 0);
           return true;
@@ -1758,13 +1771,15 @@ public final class LocalRepoContentsCache {
    *
    * <p>The size of the entries it deleted counts as free even if the free space didn't grow by as
    * much, or a check could delete every entry on a file system that frees space late. But the space
-   * may also be missing because other processes used it, and the two look the same. So this never
-   * carries over to the next check, which starts from the space that is really free: what counted as
-   * free by mistake is missing again then.
+   * may also be missing because other processes used it, and the two look the same. So this only
+   * carries over to later checks of the same command, see {@link UnreportedFreeSpace}. The next
+   * command starts from the space that is really free: what counted as free by mistake is missing
+   * again then.
    *
    * @param usableAtStart the free space before the check deleted entries
    * @param usable the free space now
-   * @param deleted the size of the entries the check deleted
+   * @param deleted the size of the entries the check deleted, and of those that earlier checks of
+   *     the command deleted and {@code usableAtStart} doesn't include yet
    */
   @VisibleForTesting
   static long missingSpace(long minFreeSpace, long usableAtStart, long usable, long deleted) {

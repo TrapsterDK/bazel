@@ -235,12 +235,14 @@ final class RepositoryCacheGarbageCollector {
    *
    * <p>Entries whose file is hard linked into a repo are deleted too, since that repo can't free
    * the space either while the link is left. But they don't count as freed.
+   *
+   * @return how many bytes this freed
    */
-  void free(long bytes, EntryGuard guard) throws IOException, InterruptedException {
+  long free(long bytes, EntryGuard guard) throws IOException, InterruptedException {
     Path trashDir = root.getChild(DownloadCache.TRASH_PATH);
     trashDir.createDirectoryAndParents();
     if (!trashDir.isDirectory(Symlinks.NOFOLLOW)) {
-      return;
+      return 0;
     }
     List<Entry> candidates = new ArrayList<>();
     for (Entry entry : scanEntries(Long.MIN_VALUE)) {
@@ -279,6 +281,7 @@ final class RepositoryCacheGarbageCollector {
       freed += freedByEntry[0];
     }
     deleteTrash(trashDir);
+    return freed;
   }
 
   /** Deletes the trash that interrupted runs left, without looking at the entries. */

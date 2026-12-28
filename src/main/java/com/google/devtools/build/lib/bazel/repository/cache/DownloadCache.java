@@ -21,6 +21,8 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.hash.HashFunction;
 import com.google.common.hash.Hasher;
 import com.google.common.io.BaseEncoding;
+import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache.CheaperCache;
+import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache.UsableSpace;
 import com.google.devtools.build.lib.server.IdleTask;
 import com.google.devtools.build.lib.server.IdleTaskException;
 import com.google.devtools.build.lib.unsafe.StringUnsafe;
@@ -113,6 +115,13 @@ public class DownloadCache {
    * entries are moved there with a single rename and deleted afterwards.
    */
   public static final String TRASH_PATH = "_trash";
+
+  /**
+   * The path to a lock file, relative to the root of the download cache, that a server holds
+   * exclusively while it deletes entries to free disk space. Servers that found the disk low at the
+   * same time would otherwise each delete as much as is missing.
+   */
+  @VisibleForTesting static final String FREE_SPACE_LOCK_PATH = "free_space_lock";
 
   @Nullable private Path path;
   private boolean useHardlinks;
@@ -243,22 +252,60 @@ public class DownloadCache {
   }
 
   /**
-   * Deletes the least recently used entries that aren't in use if the disk of the cache has less
-   * than {@code minFreeSpace} bytes left. While enough is free, this only reads the free space.
+   * Returns the free disk space check of one command. It deletes the least recently used entries
+   * that aren't in use if the disk of the cache has too little space left. While enough is free, it
+   * only reads the free space.
    */
-  public void freeSpace(long minFreeSpace) throws IOException, InterruptedException {
-    Path root = path;
-    // Without the directory, nothing has been cached yet.
-    if (root == null
-        || !root.isDirectory()
-        || LocalRepoContentsCache.usableSpaceOf(root.getPathFile()) >= minFreeSpace) {
-      return;
+  public CheaperCache createFreeSpaceCheck() {
+    return createFreeSpaceCheck(
+        path -> LocalRepoContentsCache.usableSpaceOf(path.getPathFile()));
+  }
+
+  @VisibleForTesting
+  CheaperCache createFreeSpaceCheck(UsableSpace usableSpace) {
+    return new FreeSpaceCheck(usableSpace);
+  }
+
+  /** Not thread-safe. */
+  private final class FreeSpaceCheck implements CheaperCache {
+    private final UsableSpace usableSpace;
+    private final UnreportedFreeSpace unreported = new UnreportedFreeSpace();
+
+    /**
+     * Whether a check failed, most likely since the cache isn't writable. Every later one would log
+     * the same.
+     */
+    private boolean failed;
+
+    private FreeSpaceCheck(UsableSpace usableSpace) {
+      this.usableSpace = usableSpace;
     }
-    var gc = new RepositoryCacheGarbageCollector(root, /* maxSizeBytes= */ 0, Duration.ZERO);
-    gc.deleteLeftoverTrash();
-    long missing = minFreeSpace - LocalRepoContentsCache.usableSpaceOf(root.getPathFile());
-    if (missing > 0) {
-      gc.free(missing, this::ifUnused);
+
+    @Override
+    public void freeSpace(long minFreeSpace) throws IOException, InterruptedException {
+      Path root = path;
+      // Without the directory, nothing has been cached yet.
+      if (failed
+          || root == null
+          || !root.isDirectory()
+          || unreported.missing(minFreeSpace, usableSpace.of(root)) == 0) {
+        return;
+      }
+      try (var freeSpaceLock =
+          FileSystemLock.tryGet(root.getChild(FREE_SPACE_LOCK_PATH), LockMode.EXCLUSIVE)) {
+        var gc = new RepositoryCacheGarbageCollector(root, /* maxSizeBytes= */ 0, Duration.ZERO);
+        gc.deleteLeftoverTrash();
+        long missing = unreported.missing(minFreeSpace, usableSpace.of(root));
+        if (missing > 0) {
+          long freed = gc.free(missing, DownloadCache.this::ifUnused);
+          unreported.update(minFreeSpace, usableSpace.of(root), Math.max(0, missing - freed));
+        }
+      } catch (LockAlreadyHeldException e) {
+        // Another server is freeing space.
+      } catch (IOException e) {
+        failed = true;
+        throw e;
+      }
     }
   }
 

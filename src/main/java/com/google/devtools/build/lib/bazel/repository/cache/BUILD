@@ -20,6 +20,7 @@ java_library(
         "LocalRepoContentsCache.java",
         "RepositoryCache.java",
         "RepositoryCacheGarbageCollector.java",
+        "UnreportedFreeSpace.java",
     ],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/clock",
