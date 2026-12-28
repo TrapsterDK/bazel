@@ -1302,6 +1302,14 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
   public void handleRetainedConfigurationChange() {}
 
   /**
+   * Marks all dirty nodes for deletion, including those that {@link
+   * #handleRetainedConfigurationChange} keeps from {@link #deleteOldNodes}.
+   */
+  public void deleteAllDirtyNodes() {
+    deleteOldNodes(/* versionWindowForDirtyGc= */ 0, /* keepChangePrunableNodes= */ false);
+  }
+
+  /**
    * Computes statistics on heap-resident rules and aspects and SkyKey/Values. Returns null if
    * unsupported.
    */

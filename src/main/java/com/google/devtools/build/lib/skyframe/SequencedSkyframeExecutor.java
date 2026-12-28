@@ -745,6 +745,12 @@ public class SequencedSkyframeExecutor extends SkyframeExecutor {
         k -> k instanceof ArtifactNestedSetKey || k instanceof ActionLookupData);
   }
 
+  @Override
+  public void deleteAllDirtyNodes() {
+    memoizingEvaluator.setKeepDirtyNodes(false);
+    super.deleteAllDirtyNodes();
+  }
+
   @ForOverride
   protected boolean shouldDeleteOnAnalysisInvalidatingChange(SkyKey k, @Nullable SkyValue v) {
     if (v != null && v.isCleared()) {

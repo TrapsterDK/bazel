@@ -36,6 +36,8 @@ import com.google.devtools.build.lib.runtime.BlazeCommandResult;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.commands.AqueryCommand;
 import com.google.devtools.build.lib.server.FailureDetails.ActionQuery.Code;
+import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
+import com.google.devtools.build.skyframe.SkyKey;
 import com.google.protobuf.ExtensionRegistry;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -163,6 +165,32 @@ public class AqueryBuildToolTest extends BuildIntegrationTestCase {
             .orElseThrow(() -> new AssertionError("No Genrule action found in the action graph."));
 
     assertThat(genruleAction.getProgressMessage()).contains("Executing genrule //x:x");
+  }
+
+  @Test
+  public void aquery_deletesDirtyNodesKeptForOtherOptions() throws Exception {
+    write("x/BUILD", "filegroup(name = 'x', srcs = ['in'])");
+    write("x/in", "");
+    addOptions("--experimental_retain_analysis_cache_max_heap_percent=100");
+    buildTarget("//x");
+    ImmutableList<SkyKey> keysWithFirstOptions = configuredTargetKeysOfX();
+    addOptions("--define=a=b");
+    buildTarget("//x");
+    assertThat(configuredTargetKeysOfX()).containsAtLeastElementsIn(keysWithFirstOptions);
+
+    // The edit makes all of these dirty, and the query doesn't evaluate those of the first build.
+    write("x/BUILD", "filegroup(name = 'x', srcs = ['in'], tags = ['edited'])");
+    runtimeWrapper.runAqueryExprCommand("//x");
+
+    assertThat(configuredTargetKeysOfX()).isNotEmpty();
+    assertThat(configuredTargetKeysOfX()).containsNoneIn(keysWithFirstOptions);
+  }
+
+  private ImmutableList<SkyKey> configuredTargetKeysOfX() {
+    return getSkyframeExecutor().getEvaluator().getValues().keySet().stream()
+        .filter(
+            k -> k instanceof ConfiguredTargetKey key && key.getLabel().toString().equals("//x:x"))
+        .collect(toImmutableList());
   }
 
   private void setupBrokenPackage() throws Exception {
