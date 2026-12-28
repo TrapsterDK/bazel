@@ -136,7 +136,8 @@ One commit per PR, its head adapted to the base where needed.
 - Skip gcov in `collect_cc_coverage.sh` when there are no `.gcda` files (#33100).
 - Garbage collection for the repository cache; lookups and stores no longer recreate or age
   entries (#33000). A command locks only the entry it reads or writes, so garbage collection
-  doesn't wait for all servers to be idle.
+  doesn't wait for all servers to be idle. The idle delay is that of
+  `--repo_contents_cache_gc_idle_delay`; #33000 and #33989 still have a flag of their own for it.
 - Filter toolchain declarations by requested type (#31046), adapted to the base's
   `--incompatible_restrict_non_root_registrations` (#33581): the key of the registered toolchains
   has both the requested type and the module that owns it. A fork addition follows aliases without a
@@ -701,11 +702,18 @@ Not filed yet:
 - Keep the entries that repos of the running server link under `--repo_contents_cache_gc_max_size`
   and `--repo_contents_cache_gc_min_free_space`, also between commands, and warn when that keeps the
   cache over its size limit. Deleting them left dangling links, and a workspace that needs more than
-  the limit fetched them again after every command.
-- Keep `--repo_contents_cache_gc_min_free_space` while a command runs, and free the download cache
-  too. The check also runs when a command adds a repo to the repo contents cache, and deletes the
-  least recently used files of `--repository_cache` before any repo. Fetching a large repo could fill
-  a disk within one command. Goes on top of the patch for #33899.
+  the limit fetched them again after every command. The size limit and its warning belong to #33173,
+  the free space limit to #33899.
+- Keep `--repo_contents_cache_gc_min_free_space` while a command runs, and on the disk of the
+  download cache too, which can be another one and is also checked if the repo contents cache is
+  disabled. The check runs before each fetch, before and after each download and when a command adds
+  a repo to the repo contents cache. It deletes the least recently used files of `--repository_cache`
+  before any repo, and doesn't count those that are hard linked elsewhere as freed. Space that a check
+  freed and the file system doesn't report yet counts for the later checks of the command, unless
+  the free space grew during the check. Only one server at a time frees space, and a download cache
+  whose check fails is tried once per command. With `--repository_disable_download` the download
+  cache is not checked. Fetching large repos could fill a disk within one command. Belongs to
+  #33899; the part for the download cache needs the garbage collection of #33000.
 - Write strings to the build event protocol as Unicode: labels (also of alias targets, aspects and
   test suites), target patterns, packages, tags, output groups, primary outputs, output URIs and
   command lines. Non-ASCII names were encoded twice. The open #32111 covers the same fields; drop

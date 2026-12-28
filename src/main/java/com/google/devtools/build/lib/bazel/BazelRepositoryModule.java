@@ -389,7 +389,7 @@ public class BazelRepositoryModule extends BlazeModule {
             .createGcIdleTasks(
                 repoOptions.getRepositoryCacheGcMaxSize(),
                 repoOptions.getRepositoryCacheGcMaxAge(),
-                repoOptions.getRepositoryCacheGcIdleDelay())
+                repoOptions.getRepoContentsCacheGcIdleDelay())
             .forEach(env::addIdleTask);
       }
       // Note that the repo contents cache stuff has to happen _after_ the repo cache stuff, because
@@ -473,16 +473,26 @@ public class BazelRepositoryModule extends BlazeModule {
               repoOptions.getRepoContentsCacheGcMaxSize() > 0 || minFreeSpace > 0);
       repositoryCache
           .getRepoContentsCache()
-          .setMinFreeSpace(minFreeSpace, repositoryCache.getDownloadCache()::freeSpace);
+          .setMinFreeSpace(
+              minFreeSpace,
+              // Without downloads, a fetch can't replace a file that this deletes.
+              repoOptions.getDisableDownload()
+                  ? unused -> {}
+                  : repositoryCache.getDownloadCache().createFreeSpaceCheck());
+      downloadManager.setFreeSpaceCheck(
+          repositoryCache.getRepoContentsCache()::freeSpaceDuringCommand);
       // Before startCommand, which fails on a full disk: these tasks are what frees space then.
+      if (minFreeSpace > 0) {
+        // Also if the repo contents cache is disabled, since it checks the download cache too.
+        env.addIdleTask(
+            repositoryCache.getRepoContentsCache().createFreeSpaceIdleTask(minFreeSpace));
+      }
       if (repositoryCache.getRepoContentsCache().isEnabled()) {
         if (minFreeSpace > 0) {
           String warning = repositoryCache.getRepoContentsCache().freeSpaceWarning(minFreeSpace);
           if (warning != null) {
             env.getReporter().handle(Event.warn(warning));
           }
-          env.addIdleTask(
-              repositoryCache.getRepoContentsCache().createFreeSpaceIdleTask(minFreeSpace));
         }
         long maxSize = repoOptions.getRepoContentsCacheGcMaxSize();
         if (maxSize > 0) {

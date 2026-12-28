@@ -79,8 +79,8 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
 import java.util.function.ToLongFunction;
 import java.util.regex.Pattern;
@@ -354,15 +354,28 @@ public final class LocalRepoContentsCache {
   /** Whether {@link #moveToCache} measures new entries. */
   private volatile boolean measureNewEntries;
 
+  /** How much disk space {@link #freeSpaceDuringCommand} keeps free, or 0 to not check it. */
   private volatile long minFreeSpace;
 
   private volatile CheaperCache cheaperCache = minFreeSpace -> {};
 
-  private final AtomicBoolean freeingSpace = new AtomicBoolean();
+  private final ReentrantLock freeSpaceDuringCommandLock = new ReentrantLock();
+
+  /**
+   * Whether a check during this command deleted all entries that it may, but too little space is
+   * free. What the command adds is kept until it ends, so further checks would only read the whole
+   * cache in vain.
+   */
+  @GuardedBy("freeSpaceDuringCommandLock")
+  private boolean nothingLeftToDelete;
+
+  @GuardedBy("freeSpaceDuringCommandLock")
+  private UnreportedFreeSpace unreportedFreeSpace = new UnreportedFreeSpace();
 
   /** A cache whose entries are deleted before entries of this cache to free disk space. */
   @FunctionalInterface
   public interface CheaperCache {
+    /** Frees space if the disk of that cache, which may be another one, has less left. */
     void freeSpace(long minFreeSpace) throws IOException, InterruptedException;
   }
 
@@ -375,7 +388,6 @@ public final class LocalRepoContentsCache {
 
   /** Returns how many bytes this process can still write to the file system of a path. */
   @FunctionalInterface
-  @VisibleForTesting
   interface UsableSpace {
     long of(Path path) throws IOException;
   }
@@ -579,6 +591,58 @@ public final class LocalRepoContentsCache {
   }
 
   /**
+   * Sets how much disk space the next command keeps free, or 0 to not check it. Must be called
+   * before each command.
+   *
+   * @param cheaperCache the cache to delete entries from first. It is also checked if this cache is
+   *     disabled.
+   */
+  public void setMinFreeSpace(long minFreeSpace, CheaperCache cheaperCache) {
+    this.minFreeSpace = minFreeSpace;
+    this.cheaperCache = cheaperCache;
+    freeSpaceDuringCommandLock.lock();
+    try {
+      nothingLeftToDelete = false;
+      unreportedFreeSpace = new UnreportedFreeSpace();
+    } finally {
+      freeSpaceDuringCommandLock.unlock();
+    }
+  }
+
+  /**
+   * Deletes the least recently used entries if the disk of a cache has less space left than set
+   * with {@link #setMinFreeSpace}. Fetches call this before they write much to the disk, since one
+   * command can fill it. While space is being freed, parallel fetches wait here instead of using it
+   * up. While enough is free, this only reads the free space.
+   */
+  public void freeSpaceDuringCommand() throws InterruptedException {
+    long minFreeSpace = this.minFreeSpace;
+    if (minFreeSpace <= 0) {
+      return;
+    }
+    freeSpaceDuringCommandLock.lockInterruptibly();
+    try {
+      freeSpaceInCheaperCache(minFreeSpace);
+      if (root != null && !nothingLeftToDelete) {
+        nothingLeftToDelete = !freeSpace(minFreeSpace);
+      }
+    } catch (IOException e) {
+      // The fetch may still have enough space.
+      logger.atWarning().withCause(e).log("Could not free disk space during the command");
+    } finally {
+      freeSpaceDuringCommandLock.unlock();
+    }
+  }
+
+  private void freeSpaceInCheaperCache(long minFreeSpace) throws InterruptedException {
+    try {
+      cheaperCache.freeSpace(minFreeSpace);
+    } catch (IOException e) {
+      logger.atWarning().withCause(e).log("Could not free disk space in the download cache");
+    }
+  }
+
+  /**
    * Starts the leases of a command. They list the entries that the repos of this server linked in
    * earlier commands, so that garbage collection keeps them while the command runs, since Skyframe
    * may reuse those repos without looking them up again. This includes entries in the cache of an
@@ -587,25 +651,6 @@ public final class LocalRepoContentsCache {
    * <p>Entries in the layout of older Bazel versions are kept by the lock of these versions
    * instead.
    */
-  public void setMinFreeSpace(long minFreeSpace, CheaperCache cheaperCache) {
-    this.minFreeSpace = minFreeSpace;
-    this.cheaperCache = cheaperCache;
-  }
-
-  private void freeSpaceDuringCommand() throws InterruptedException {
-    long floor = minFreeSpace;
-    if (floor <= 0 || !freeingSpace.compareAndSet(false, true)) {
-      return;
-    }
-    try {
-      freeSpace(floor);
-    } catch (IOException e) {
-      logger.atWarning().withCause(e).log("Could not free disk space during the command");
-    } finally {
-      freeingSpace.set(false);
-    }
-  }
-
   public synchronized void startCommand() throws IOException, InterruptedException {
     Preconditions.checkState(commandLeases == null, "a command is already running");
     var linkedEntries = new HashMap<Path, Set<String>>();
@@ -1530,15 +1575,15 @@ public final class LocalRepoContentsCache {
 
   /**
    * Creates an {@link IdleTask} that deletes the least recently used repos while the file system of
-   * the cache has less than {@code minFreeSpace} bytes left. Repos that this server links, and
-   * those leased by running commands or by programs that {@code bazel run} started, are kept, so the
-   * space may stay below that.
+   * the cache has less than {@code minFreeSpace} bytes left, after the {@link CheaperCache} has
+   * done the same for its own. If this cache is disabled, it only does the latter. Repos that this
+   * server links, and those leased by running commands or by programs that {@code bazel run}
+   * started, are kept, so the space may stay below that.
    *
    * <p>It has no idle delay: many busy servers can fill a disk within minutes without any of them
    * being idle for long. While enough space is free, it only reads the free space.
    */
   public IdleTask createFreeSpaceIdleTask(long minFreeSpace) {
-    Preconditions.checkState(path != null);
     return new IdleTask() {
       @Override
       public String displayName() {
@@ -1552,10 +1597,21 @@ public final class LocalRepoContentsCache {
 
       @Override
       public void run() throws InterruptedException, IdleTaskException {
+        freeSpaceDuringCommandLock.lockInterruptibly();
         try {
-          freeSpace(minFreeSpace);
+          try {
+            freeSpaceInCheaperCache(minFreeSpace);
+            if (root != null) {
+              var unused = freeSpace(minFreeSpace);
+            }
+          } finally {
+            // This was the last check of the command.
+            unreportedFreeSpace = new UnreportedFreeSpace();
+          }
         } catch (IOException e) {
           throw new IdleTaskException(e);
+        } finally {
+          freeSpaceDuringCommandLock.unlock();
         }
       }
     };
@@ -1639,37 +1695,36 @@ public final class LocalRepoContentsCache {
     }
   }
 
-  private void freeSpace(long minFreeSpace) throws InterruptedException, IOException {
+  /**
+   * Deletes the least recently used entries of this cache until its disk has enough free space.
+   *
+   * @return false if too little is free although this deleted all entries that it may
+   */
+  @GuardedBy("freeSpaceDuringCommandLock")
+  private boolean freeSpace(long minFreeSpace) throws InterruptedException, IOException {
     root.createDirectoryAndParents();
-    if (usableSpace.of(root) < minFreeSpace) {
-      try {
-        cheaperCache.freeSpace(minFreeSpace);
-      } catch (IOException e) {
-        logger.atWarning().withCause(e).log("Could not free disk space in the download cache");
-      }
-    }
-    if (usableSpace.of(root) >= minFreeSpace) {
+    if (unreportedFreeSpace.missing(minFreeSpace, usableSpace.of(root)) == 0) {
       setMissingSpace(minFreeSpace, 0);
-      return;
+      return true;
     }
     try (var freeSpaceLock =
         FileSystemLock.tryGet(root.getChild(FREE_SPACE_LOCK_PATH), LockMode.EXCLUSIVE)) {
       Path trashDir = ensureTrashDir();
       if (!isOwnDirectory(trashDir) || !isOwnDirectory(sharedContentsDir())) {
-        return;
+        return true;
       }
       deleteTrash(trashDir);
       long usableAtStart = usableSpace.of(root);
-      long missing = missingSpace(minFreeSpace, usableAtStart, usableAtStart, 0);
+      long missing = unreportedFreeSpace.missing(minFreeSpace, usableAtStart);
       if (missing == 0) {
         setMissingSpace(minFreeSpace, 0);
-        return;
+        return true;
       }
       logger.atInfo().log(
           "Deleting %d bytes of least recently used repo contents cache entries, since less than %d"
               + " bytes are free",
           missing, minFreeSpace);
-      long deleted = 0;
+      long deleted = unreportedFreeSpace.bytes();
       var leases = new LeaseReader(root.getChild(LEASES_PATH));
       Instant countStart = linkCountStart();
       for (CachedContents contents :
@@ -1686,10 +1741,12 @@ public final class LocalRepoContentsCache {
         // A new command interrupts this, so free the space of these before the next ones.
         deleteTrash(trashDir);
         deleted += size;
-        missing = missingSpace(minFreeSpace, usableAtStart, usableSpace.of(root), deleted);
+        long usable = usableSpace.of(root);
+        missing = missingSpace(minFreeSpace, usableAtStart, usable, deleted);
+        unreportedFreeSpace.update(minFreeSpace, usableAtStart, usable, missing, deleted);
         if (missing == 0) {
           setMissingSpace(minFreeSpace, 0);
-          return;
+          return true;
         }
       }
       logger.atWarning().log(
@@ -1697,12 +1754,15 @@ public final class LocalRepoContentsCache {
               + " have %d bytes free",
           missing, minFreeSpace);
       setMissingSpace(minFreeSpace, missing);
+      return false;
     } catch (LockAlreadyHeldException e) {
       // Another server is freeing space.
+      return true;
     } catch (UnreadableLeaseException e) {
       logger.atWarning().withCause(e).log(
           "Not deleting repo contents cache entries to free disk space, since a lease can't be"
               + " read");
+      return true;
     }
   }
 
@@ -1711,13 +1771,15 @@ public final class LocalRepoContentsCache {
    *
    * <p>The size of the entries it deleted counts as free even if the free space didn't grow by as
    * much, or a check could delete every entry on a file system that frees space late. But the space
-   * may also be missing because other processes used it, and the two look the same. So this never
-   * carries over to the next check, which starts from the space that is really free: what counted as
-   * free by mistake is missing again then.
+   * may also be missing because other processes used it, and the two look the same. So this only
+   * carries over to later checks of the same command, see {@link UnreportedFreeSpace}. The next
+   * command starts from the space that is really free: what counted as free by mistake is missing
+   * again then.
    *
    * @param usableAtStart the free space before the check deleted entries
    * @param usable the free space now
-   * @param deleted the size of the entries the check deleted
+   * @param deleted the size of the entries the check deleted, and of those that earlier checks of
+   *     the command deleted and {@code usableAtStart} doesn't include yet
    */
   @VisibleForTesting
   static long missingSpace(long minFreeSpace, long usableAtStart, long usable, long deleted) {
@@ -3708,7 +3770,7 @@ public final class LocalRepoContentsCache {
    * which are too small to matter, count as well, so that they don't make contents look worth
    * deleting. Returns 0 where link counts are unavailable, as on Windows.
    */
-  private static long sizeNotFreed(Path dir) throws InterruptedException, IOException {
+  static long sizeNotFreed(Path dir) throws InterruptedException, IOException {
     long size = 0;
     var linksSeen = new HashMap<Object, Integer>();
     var pending = new ArrayDeque<Path>();

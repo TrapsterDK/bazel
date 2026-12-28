@@ -2657,6 +2657,153 @@ public final class LocalRepoContentsCacheTest {
   }
 
   @Test
+  public void freeSpaceDuringCommand_deletesEntriesBeforeAnyIsAdded() throws Exception {
+    var cachePath = newCachePath();
+    var older = addSizedRepo(cachePath, "a", 1000, 100);
+    var newer = addSizedRepo(cachePath, "b", 1000, 200);
+    var cache = newCache(cachePath);
+    cache.setUsableSpace(path -> older.exists() ? 0 : 1000);
+    cache.setMinFreeSpace(1000, minFreeSpace -> {});
+    cache.startCommand();
+
+    cache.freeSpaceDuringCommand();
+
+    assertThat(older.exists()).isFalse();
+    assertThat(newer.exists()).isTrue();
+    cache.endCommand();
+  }
+
+  @Test
+  public void freeSpaceDuringCommand_givesUpUntilTheNextCommandIfNothingIsLeft()
+      throws Exception {
+    var cachePath = newCachePath();
+    var cache = newCache(cachePath);
+    cache.setUsableSpace(path -> 0);
+    cache.setMinFreeSpace(1000, minFreeSpace -> {});
+    cache.freeSpaceDuringCommand();
+    var repo = addSizedRepo(cachePath, "a", 1000, 100);
+
+    cache.freeSpaceDuringCommand();
+    assertThat(repo.exists()).isTrue();
+
+    cache.setMinFreeSpace(1000, minFreeSpace -> {});
+    cache.freeSpaceDuringCommand();
+    assertThat(repo.exists()).isFalse();
+  }
+
+  @Test
+  public void freeSpaceDuringCommand_doesNotDeleteAgainForSpaceThatIsFreedLate()
+      throws Exception {
+    var cachePath = newCachePath();
+    var first = addSizedRepo(cachePath, "a", 1000, 100);
+    var second = addSizedRepo(cachePath, "b", 1000, 200);
+    var third = addSizedRepo(cachePath, "c", 1000, 300);
+    var cache = newCache(cachePath);
+    var usable = new AtomicLong(1000);
+    cache.setUsableSpace(path -> usable.get());
+    cache.setMinFreeSpace(2000, minFreeSpace -> {});
+
+    cache.freeSpaceDuringCommand();
+    cache.freeSpaceDuringCommand();
+    assertThat(first.exists()).isFalse();
+    assertThat(second.exists()).isTrue();
+
+    // The command used up more space.
+    usable.set(500);
+    cache.freeSpaceDuringCommand();
+    cache.createFreeSpaceIdleTask(2000).run();
+    assertThat(second.exists()).isFalse();
+    assertThat(third.exists()).isTrue();
+
+    // The next command starts over.
+    cache.setMinFreeSpace(2000, minFreeSpace -> {});
+    cache.freeSpaceDuringCommand();
+    assertThat(third.exists()).isFalse();
+  }
+
+  @Test
+  public void freeSpaceDuringCommand_doesNotDeleteAgainIfLessThanHalfOfTheSpaceIsFree()
+      throws Exception {
+    var cachePath = newCachePath();
+    addSizedRepo(cachePath, "a", 1000, 100);
+    addSizedRepo(cachePath, "b", 1000, 200);
+    addSizedRepo(cachePath, "c", 1000, 300);
+    var fourth = addSizedRepo(cachePath, "d", 1000, 400);
+    var fifth = addSizedRepo(cachePath, "e", 1000, 500);
+    var cache = newCache(cachePath);
+    cache.setUsableSpace(path -> 1000);
+    cache.setMinFreeSpace(5000, minFreeSpace -> {});
+
+    cache.freeSpaceDuringCommand();
+    cache.freeSpaceDuringCommand();
+
+    assertThat(fourth.exists()).isFalse();
+    assertThat(fifth.exists()).isTrue();
+  }
+
+  @Test
+  public void freeSpaceDuringCommand_deletesMoreIfTheSpaceIsFreedAtOnceButUsedUp()
+      throws Exception {
+    var cachePath = newCachePath();
+    var first = addSizedRepo(cachePath, "a", 1000, 100);
+    var second = addSizedRepo(cachePath, "b", 1000, 200);
+    var third = addSizedRepo(cachePath, "c", 1000, 300);
+    var fourth = addSizedRepo(cachePath, "d", 1000, 400);
+    var cache = newCache(cachePath);
+    // The space of the first two is free at once, but another process writes 1000 bytes meanwhile.
+    cache.setUsableSpace(path -> second.exists() ? 8000 : 9000);
+    cache.setMinFreeSpace(10_000, minFreeSpace -> {});
+
+    cache.freeSpaceDuringCommand();
+    assertThat(first.exists()).isFalse();
+    assertThat(second.exists()).isFalse();
+    assertThat(third.exists()).isTrue();
+
+    cache.freeSpaceDuringCommand();
+    assertThat(third.exists()).isFalse();
+    assertThat(fourth.exists()).isTrue();
+  }
+
+  @Test
+  public void freeSpaceDuringCommand_deletesMoreForWhatWasWrittenDuringTheLastCheck()
+      throws Exception {
+    var cachePath = newCachePath();
+    var first = addSizedRepo(cachePath, "a", 1000, 100);
+    var second = addSizedRepo(cachePath, "b", 1000, 200);
+    var third = addSizedRepo(cachePath, "c", 1000, 300);
+    var fourth = addSizedRepo(cachePath, "d", 1000, 400);
+    var cache = newCache(cachePath);
+    // Another process writes 3000 bytes while the first entry is deleted.
+    cache.setUsableSpace(path -> first.exists() ? 9000 : 7000);
+    cache.setMinFreeSpace(10_000, minFreeSpace -> {});
+
+    cache.freeSpaceDuringCommand();
+    assertThat(first.exists()).isFalse();
+    assertThat(second.exists()).isTrue();
+
+    cache.freeSpaceDuringCommand();
+    assertThat(second.exists()).isFalse();
+    assertThat(third.exists()).isFalse();
+    assertThat(fourth.exists()).isTrue();
+  }
+
+  @Test
+  public void freeSpace_checksTheCheaperCacheOnAnotherDisk() throws Exception {
+    var cachePath = newCachePath();
+    var repo = addSizedRepo(cachePath, "a", 1000, 100);
+    var cache = newCache(cachePath);
+    cache.setUsableSpace(path -> 1000);
+    var cheaperCacheRequests = new ArrayList<Long>();
+    cache.setMinFreeSpace(1000, cheaperCacheRequests::add);
+
+    cache.freeSpaceDuringCommand();
+    assertThat(cheaperCacheRequests).containsExactly(1000L);
+    cache.createFreeSpaceIdleTask(1000).run();
+    assertThat(cheaperCacheRequests).containsExactly(1000L, 1000L);
+    assertThat(repo.exists()).isTrue();
+  }
+
+  @Test
   public void freeSpace_keepsTheEntriesOfAProgramHoweverLongItRuns() throws Exception {
     var cachePath = newCachePath();
     var used = addSizedRepo(cachePath, "a", 1000, 100);

@@ -124,6 +124,50 @@ public final class RepositoryCacheGarbageCollectorTest {
     assertThat(trashEntries()).isEmpty();
   }
 
+  @Test
+  public void free_doesNotCountFilesLinkedElsewhereAsFreed() throws Exception {
+    // Windows has no link counts.
+    assume().that(OS.getCurrent()).isNotEqualTo(OS.WINDOWS);
+    Path linked = completeEntry(100, Duration.ofDays(3));
+    linked
+        .getChild(DownloadCache.DEFAULT_CACHE_FILENAME)
+        .createHardLink(root.getChild("file_in_a_repo"));
+    Path older = completeEntry(100, Duration.ofDays(2));
+    Path newest = completeEntry(100, Duration.ofDays(1));
+
+    new RepositoryCacheGarbageCollector(root, 0, Duration.ZERO)
+        .free(100, (entry, action) -> action.run());
+
+    assertThat(older.exists()).isFalse();
+    assertThat(newest.exists()).isTrue();
+  }
+
+  @Test
+  public void free_keepsEntriesWithARecentTemporaryFile() throws Exception {
+    // An older Bazel, which doesn't lock the entry, is writing it again.
+    Path written = completeEntry(100, Duration.ofDays(3));
+    writeFile(written.getChild(DownloadCache.TMP_PREFIX + "a"), 100, Duration.ofHours(1));
+    Path abandoned = completeEntry(100, Duration.ofDays(2));
+    writeFile(abandoned.getChild(DownloadCache.TMP_PREFIX + "a"), 100, Duration.ofDays(2));
+    setAge(abandoned, Duration.ofDays(2));
+    // The older Bazel starts to write this one after the scan.
+    Path writtenLater = completeEntry(100, Duration.ofDays(1));
+
+    new RepositoryCacheGarbageCollector(root, 0, Duration.ZERO)
+        .free(
+            Long.MAX_VALUE,
+            (entry, action) -> {
+              if (entry.equals(writtenLater)) {
+                writeFile(entry.getChild(DownloadCache.TMP_PREFIX + "a"), 100, Duration.ZERO);
+              }
+              action.run();
+            });
+
+    assertThat(written.exists()).isTrue();
+    assertThat(abandoned.exists()).isFalse();
+    assertThat(writtenLater.exists()).isTrue();
+  }
+
   private Collection<Path> trashEntries() throws IOException {
     return root.getChild(DownloadCache.TRASH_PATH).getDirectoryEntries();
   }

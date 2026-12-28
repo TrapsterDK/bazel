@@ -123,6 +123,7 @@ import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -499,6 +500,26 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
     } finally {
       repoContentsCache.endCommand();
     }
+  }
+
+  @Test
+  public void fetch_checksTheFreeSpaceBeforeARepoRuleThatDownloadsNothing() throws Exception {
+    Path rootPath = scratch.dir("/cached_outputbase");
+    // Has no path, so nothing is added to it, which would check the free space as well.
+    var repoContentsCache = new LocalRepoContentsCache();
+    var fetchedBeforeCheck = new ArrayList<Boolean>();
+    repoContentsCache.setMinFreeSpace(
+        1,
+        minFreeSpace ->
+            fetchedBeforeCheck.add(
+                fileSystem.exists(repoDirectory(rootPath).getRelative("BUILD"))));
+    Server server =
+        setUpServerWithCachedRepo(
+            rootPath, repoContentsCache, /* remoteRepoContentsCache= */ null);
+
+    fetchCachedRepo(server);
+
+    assertThat(fetchedBeforeCheck).containsExactly(false);
   }
 
   @Test

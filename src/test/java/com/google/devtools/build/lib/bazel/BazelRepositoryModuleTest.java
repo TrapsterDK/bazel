@@ -33,6 +33,8 @@ import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions
 import com.google.devtools.build.lib.authandtls.AuthAndTLSOptions;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialModule;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions;
+import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache;
+import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache.KeyType;
 import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache;
 import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache.CandidateRepo;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
@@ -239,6 +241,62 @@ public final class BazelRepositoryModuleTest {
     assertThat(freeSpaceTasks).hasSize(1);
     freeSpaceTasks.get(0).run();
     assertThat(entry.contentsDir().exists()).isFalse();
+  }
+
+  @Test
+  public void disabledRepoContentsCache_downloadCacheStillFreesSpace() throws Exception {
+    Path entry = addDownload();
+    var env = initCommandThatNeedsSpace();
+
+    module.beforeCommand(env);
+    module.afterCommand();
+    for (IdleTask task : env.getIdleTasks()) {
+      task.run();
+    }
+
+    assertThat(entry.exists()).isFalse();
+  }
+
+  @Test
+  public void disabledDownloads_keepsTheDownloadCache() throws Exception {
+    Path entry = addDownload();
+    var env = initCommandThatNeedsSpace("--repository_disable_download");
+
+    module.beforeCommand(env);
+    // As a fetch does before it reads the entry.
+    module.getRepoContentsCache().freeSpaceDuringCommand();
+    assertThat(entry.exists()).isTrue();
+    module.afterCommand();
+    for (IdleTask task : env.getIdleTasks()) {
+      task.run();
+    }
+
+    assertThat(entry.exists()).isTrue();
+  }
+
+  /** Adds an entry to a download cache. */
+  private Path addDownload() throws IOException {
+    Path downloads = createDirectory(cachePath.replaceName("repository_cache"));
+    Path entry =
+        createDirectory(
+            KeyType.SHA256
+                .getCachePath(downloads.getChild("content_addressable"))
+                .getChild(ENTRY_HASH));
+    FileSystemUtils.writeContentAsLatin1(
+        entry.getChild(DownloadCache.DEFAULT_CACHE_FILENAME), "data");
+    return entry;
+  }
+
+  private CommandEnvironment initCommandThatNeedsSpace(String... options) throws Exception {
+    return initCommand(
+        BuildCommand.class,
+        ImmutableList.<String>builder()
+            .add("--repo_contents_cache=")
+            .add("--repository_cache=" + cachePath.replaceName("repository_cache"))
+            .add("--repo_contents_cache_gc_min_free_space=" + Long.MAX_VALUE)
+            .add(options)
+            .build()
+            .toArray(new String[0]));
   }
 
   @Test

@@ -59,7 +59,7 @@ public final class DownloadCacheGcIntegrationTest extends BazelIntegrationTestCa
         bazel.build(
             "--repository_cache=" + cache,
             "--experimental_repository_cache_gc_max_size=1",
-            "--experimental_repository_cache_gc_idle_delay=1h",
+            "--repo_contents_cache_gc_idle_delay=1h",
             "//:foo");
 
     assertWithMessage(result.toString()).that(result.isSuccess()).isTrue();

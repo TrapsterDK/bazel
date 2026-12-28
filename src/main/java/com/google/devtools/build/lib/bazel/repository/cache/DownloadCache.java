@@ -21,6 +21,8 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.hash.HashFunction;
 import com.google.common.hash.Hasher;
 import com.google.common.io.BaseEncoding;
+import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache.CheaperCache;
+import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache.UsableSpace;
 import com.google.devtools.build.lib.server.IdleTask;
 import com.google.devtools.build.lib.server.IdleTaskException;
 import com.google.devtools.build.lib.unsafe.StringUnsafe;
@@ -114,6 +116,13 @@ public class DownloadCache {
    */
   public static final String TRASH_PATH = "_trash";
 
+  /**
+   * The path to a lock file, relative to the root of the download cache, that a server holds
+   * exclusively while it deletes entries to free disk space. Servers that found the disk low at the
+   * same time would otherwise each delete as much as is missing.
+   */
+  @VisibleForTesting static final String FREE_SPACE_LOCK_PATH = "free_space_lock";
+
   @Nullable private Path path;
   private boolean useHardlinks;
 
@@ -182,19 +191,6 @@ public class DownloadCache {
    * @param maxAge the maximum time since an entry was last used, or zero for no age limit
    * @param idleDelay how long the server must be idle before the second task runs
    */
-  public void freeSpace(long minFreeSpace) throws IOException, InterruptedException {
-    Path root = path;
-    if (root == null || !root.isDirectory()) {
-      return;
-    }
-    long usable = LocalRepoContentsCache.usableSpaceOf(root.getPathFile());
-    if (usable >= minFreeSpace) {
-      return;
-    }
-    new RepositoryCacheGarbageCollector(root, /* maxSizeBytes= */ 0, Duration.ZERO)
-        .free(minFreeSpace - usable, this::ifUnused);
-  }
-
   public ImmutableList<IdleTask> createGcIdleTasks(
       long maxSizeBytes, Duration maxAge, Duration idleDelay) {
     Preconditions.checkState(isEnabled());
@@ -253,6 +249,76 @@ public class DownloadCache {
         }
       }
     };
+  }
+
+  /**
+   * Returns the free disk space check of one command. It deletes the least recently used entries
+   * that aren't in use if the disk of the cache has too little space left. While enough is free, it
+   * only reads the free space.
+   */
+  public CheaperCache createFreeSpaceCheck() {
+    return createFreeSpaceCheck(
+        path -> LocalRepoContentsCache.usableSpaceOf(path.getPathFile()));
+  }
+
+  @VisibleForTesting
+  CheaperCache createFreeSpaceCheck(UsableSpace usableSpace) {
+    return new FreeSpaceCheck(usableSpace);
+  }
+
+  /** Not thread-safe. */
+  private final class FreeSpaceCheck implements CheaperCache {
+    private final UsableSpace usableSpace;
+    private final UnreportedFreeSpace unreported = new UnreportedFreeSpace();
+
+    /**
+     * Whether a check failed, most likely since the cache isn't writable or its free space is
+     * unknown. Every later one would log the same.
+     */
+    private boolean failed;
+
+    private FreeSpaceCheck(UsableSpace usableSpace) {
+      this.usableSpace = usableSpace;
+    }
+
+    @Override
+    public void freeSpace(long minFreeSpace) throws IOException, InterruptedException {
+      Path root = path;
+      // Without the directory, nothing has been cached yet.
+      if (failed || root == null || !root.isDirectory()) {
+        return;
+      }
+      try {
+        if (unreported.missing(minFreeSpace, usableSpace.of(root)) > 0) {
+          deleteEntries(root, minFreeSpace);
+        }
+      } catch (IOException e) {
+        failed = true;
+        throw e;
+      }
+    }
+
+    private void deleteEntries(Path root, long minFreeSpace)
+        throws IOException, InterruptedException {
+      try (var freeSpaceLock =
+          FileSystemLock.tryGet(root.getChild(FREE_SPACE_LOCK_PATH), LockMode.EXCLUSIVE)) {
+        var gc = new RepositoryCacheGarbageCollector(root, /* maxSizeBytes= */ 0, Duration.ZERO);
+        gc.deleteLeftoverTrash();
+        long usableAtStart = usableSpace.of(root);
+        long missing = unreported.missing(minFreeSpace, usableAtStart);
+        if (missing > 0) {
+          long freed = gc.free(missing, DownloadCache.this::ifUnused);
+          unreported.update(
+              minFreeSpace,
+              usableAtStart,
+              usableSpace.of(root),
+              Math.max(0, missing - freed),
+              unreported.bytes() + freed);
+        }
+      } catch (LockAlreadyHeldException e) {
+        // Another server is freeing space.
+      }
+    }
   }
 
   static Path entryLockPath(Path entryDir) {

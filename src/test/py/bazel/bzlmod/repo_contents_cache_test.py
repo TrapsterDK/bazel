@@ -15,6 +15,7 @@
 # pylint: disable=g-bad-todo
 # pylint: disable=g-long-ternary
 
+import hashlib
 import json
 import os
 import pathlib
@@ -918,6 +919,14 @@ class RepoContentsCacheTest(test_base.TestBase):
     self.assertIn('JUST FETCHED', stderr)
     self.assertNoUnexpectedWarning(stderr)
 
+  def privateRepositoryCache(self):
+    """Returns a flag for tests of the free space limit.
+
+    It also deletes from the repository cache, which can be shared with other
+    tests.
+    """
+    return '--repository_cache=' + self.ScratchDir('download_cache')
+
   def testGc_minFreeSpace(self):
     self.ScratchFile(
         'MODULE.bazel',
@@ -942,6 +951,7 @@ class RepoContentsCacheTest(test_base.TestBase):
     # idle delay.
     args = [
         'build',
+        self.privateRepositoryCache(),
         '--repo_contents_cache_gc_min_free_space=1000000T',
         '@my_repo//:haha',
     ]
@@ -960,6 +970,53 @@ class RepoContentsCacheTest(test_base.TestBase):
     stderr = '\n'.join(stderr)
     self.assertIn('JUST FETCHED', stderr)
     self.assertNoUnexpectedWarning(stderr)
+
+  def testGc_minFreeSpace_downloadCacheDuringCommand(self):
+    archive = self.ScratchFile('data.txt', ['data'])
+    with open(archive, 'rb') as f:
+      sha256 = hashlib.sha256(f.read()).hexdigest()
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.download("%s", "data.txt", sha256 = "%s")'
+            % (pathlib.Path(archive).as_uri(), sha256),
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    entry = os.path.join(
+        self.Path('download_cache'),
+        'content_addressable',
+        'sha256',
+        sha256,
+        'file',
+    )
+    # With --batch, nothing checks the free space after the command.
+    args = [
+        '--batch',
+        'build',
+        self.privateRepositoryCache(),
+        '--repo_contents_cache=',
+    ]
+
+    self.RunBazel(args + ['@my_repo//:haha'])
+    self.assertTrue(os.path.exists(entry))
+
+    self.RunBazel(['clean', '--expunge'])
+    self.RunBazel(
+        args
+        + ['--repo_contents_cache_gc_min_free_space=1000000T', '@my_repo//:haha']
+    )
+    self.assertFalse(os.path.exists(entry))
 
   def testGc_minFreeSpace_afterTheRepoOfAStarlarkFlagWasNotFetched(self):
     self.ScratchFile(
@@ -997,6 +1054,7 @@ class RepoContentsCacheTest(test_base.TestBase):
     exit_code, _, stderr = self.RunBazel(
         [
             'build',
+            self.privateRepositoryCache(),
             '--repo_contents_cache_gc_min_free_space=1000000T',
             '--@flags//:flag=1',
             '@my_repo//:haha',
