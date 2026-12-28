@@ -20,8 +20,13 @@ package com.google.devtools.build.lib.bazel.repository.cache;
  * check would delete the same amount again until then.
  *
  * <p>If other processes used up the space instead, which looks the same, the checks delete too
- * little. So this is never more than the checks deleted or half of the space to keep free, or the
- * disk could fill up although each check found enough, and must only be kept for one command.
+ * little, and the disk could fill up although each check found enough. So this is never more than
+ * the checks deleted, it is zero once the free space grew during a check, since the file system
+ * then seems to report deleted files, and it must only be kept for one command.
+ *
+ * <p>Two cases remain. If a file system that frees space late reports some of it during a check,
+ * the next check deletes what is still unreported again. And if other processes write at least as
+ * much during every check as it deletes, the free space can still sink.
  */
 final class UnreportedFreeSpace {
   private long bytes;
@@ -44,12 +49,14 @@ final class UnreportedFreeSpace {
   /**
    * Updates this after a check deleted entries.
    *
+   * @param usableAtStart the free space before the check deleted entries
    * @param usable the free space that the file system reports now
    * @param missing how many bytes the check still has to delete
    * @param deleted the size of the entries that the check deleted, plus {@link #bytes} at its start
    */
-  void update(long minFreeSpace, long usable, long missing, long deleted) {
+  void update(
+      long minFreeSpace, long usableAtStart, long usable, long missing, long deleted) {
     long unreported = Math.max(0, minFreeSpace - usable - missing);
-    bytes = Math.min(unreported, Math.min(deleted, minFreeSpace / 2));
+    bytes = usable > usableAtStart ? 0 : Math.min(unreported, deleted);
   }
 }

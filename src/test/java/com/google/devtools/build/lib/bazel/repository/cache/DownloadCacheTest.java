@@ -213,6 +213,28 @@ public class DownloadCacheTest {
   }
 
   @Test
+  public void freeSpaceCheck_deletesMoreIfTheSpaceIsFreedAtOnceButUsedUp() throws Exception {
+    Path cache = newDiskCachePath();
+    Path first = addEntry(cache, "a", 1000, 100);
+    Path second = addEntry(cache, "b", 1000, 200);
+    Path third = addEntry(cache, "c", 1000, 300);
+    Path fourth = addEntry(cache, "d", 1000, 400);
+    DownloadCache diskCache = new DownloadCache();
+    diskCache.setPath(cache);
+    // The space of the first two is free at once, but another process writes 1000 bytes meanwhile.
+    CheaperCache check = diskCache.createFreeSpaceCheck(path -> second.exists() ? 8000 : 9000);
+
+    check.freeSpace(10_000);
+    assertThat(first.exists()).isFalse();
+    assertThat(second.exists()).isFalse();
+    assertThat(third.exists()).isTrue();
+
+    check.freeSpace(10_000);
+    assertThat(third.exists()).isFalse();
+    assertThat(fourth.exists()).isTrue();
+  }
+
+  @Test
   public void freeSpaceCheck_leavesItToAServerThatIsFreeingSpace() throws Exception {
     Path cache = newDiskCachePath();
     Path entry = addEntry(cache, "a", 1000, 100);

@@ -304,11 +304,13 @@ public class DownloadCache {
           FileSystemLock.tryGet(root.getChild(FREE_SPACE_LOCK_PATH), LockMode.EXCLUSIVE)) {
         var gc = new RepositoryCacheGarbageCollector(root, /* maxSizeBytes= */ 0, Duration.ZERO);
         gc.deleteLeftoverTrash();
-        long missing = unreported.missing(minFreeSpace, usableSpace.of(root));
+        long usableAtStart = usableSpace.of(root);
+        long missing = unreported.missing(minFreeSpace, usableAtStart);
         if (missing > 0) {
           long freed = gc.free(missing, DownloadCache.this::ifUnused);
           unreported.update(
               minFreeSpace,
+              usableAtStart,
               usableSpace.of(root),
               Math.max(0, missing - freed),
               unreported.bytes() + freed);

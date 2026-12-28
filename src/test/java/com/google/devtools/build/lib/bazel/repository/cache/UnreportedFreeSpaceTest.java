@@ -28,7 +28,11 @@ public final class UnreportedFreeSpaceTest {
   @Test
   public void update_countsDeletedBytesUntilTheyAreReported() {
     unreported.update(
-        /* minFreeSpace= */ 10_000, /* usable= */ 9_000, /* missing= */ 0, /* deleted= */ 1_000);
+        /* minFreeSpace= */ 10_000,
+        /* usableAtStart= */ 9_000,
+        /* usable= */ 9_000,
+        /* missing= */ 0,
+        /* deleted= */ 1_000);
 
     assertThat(unreported.missing(10_000, 9_000)).isEqualTo(0);
     assertThat(unreported.missing(10_000, 8_500)).isEqualTo(500);
@@ -37,19 +41,40 @@ public final class UnreportedFreeSpaceTest {
   }
 
   @Test
+  public void update_countsAllDeletedBytesHoweverLittleIsFree() {
+    unreported.update(
+        /* minFreeSpace= */ 10_000,
+        /* usableAtStart= */ 2_000,
+        /* usable= */ 2_000,
+        /* missing= */ 0,
+        /* deleted= */ 8_000);
+
+    assertThat(unreported.missing(10_000, 2_000)).isEqualTo(0);
+  }
+
+  @Test
   public void update_countsNoMoreThanWasDeleted() {
     // 1000 bytes were deleted while another process wrote 3000.
     unreported.update(
-        /* minFreeSpace= */ 10_000, /* usable= */ 7_000, /* missing= */ 0, /* deleted= */ 1_000);
+        /* minFreeSpace= */ 10_000,
+        /* usableAtStart= */ 9_000,
+        /* usable= */ 7_000,
+        /* missing= */ 0,
+        /* deleted= */ 1_000);
 
     assertThat(unreported.missing(10_000, 7_000)).isEqualTo(2_000);
   }
 
   @Test
-  public void update_countsNoMoreThanHalfOfTheSpaceToKeepFree() {
+  public void update_countsNothingIfTheFreeSpaceGrew() {
+    // 3000 bytes were deleted and reported while another process wrote 1500.
     unreported.update(
-        /* minFreeSpace= */ 10_000, /* usable= */ 2_000, /* missing= */ 0, /* deleted= */ 50_000);
+        /* minFreeSpace= */ 10_000,
+        /* usableAtStart= */ 7_000,
+        /* usable= */ 8_500,
+        /* missing= */ 0,
+        /* deleted= */ 3_000);
 
-    assertThat(unreported.missing(10_000, 2_000)).isEqualTo(3_000);
+    assertThat(unreported.missing(10_000, 8_500)).isEqualTo(1_500);
   }
 }
