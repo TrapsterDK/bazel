@@ -670,6 +670,11 @@ Filed upstream:
   #34006). With `--lockfile_mode=error` and an outdated lockfile entry of a module extension, they
   exited with 2, not 48 as `build` does, and `mod` exited with 37 if the hash of a registry file was
   missing or a registry couldn't be reached. Adapted: the tests also run `mod tidy --diff`.
+- Apply the entries of a git-style patch that have no chunk (#34052, issue #34051): deletions of
+  empty files and those written by `git diff --irreversible-delete`, which were skipped, and added
+  empty files, which failed. Also handles spaces and git's quoting in the paths of all entries.
+- Fail on binary changes and copies in a git-style patch, which aren't supported, instead of
+  skipping them (#34054, issue #34053). Goes on top of #34052.
 
 Not filed yet:
 
@@ -695,8 +700,6 @@ Not filed yet:
   a disk within one command. Goes on top of the patch for #33899.
 - Write labels, target patterns, packages and primary outputs to the build event protocol as Unicode.
   Non-ASCII names were encoded twice.
-- Delete the file for a git patch entry that deletes it without a hunk (an empty file, or
-  `git diff --irreversible-delete`), and fail for a binary entry. Both were skipped without an error.
 - Keep the repo contents cache entries of a `bazel run` command until its program has exited. The
   client takes over the lock of the command's lease and the program inherits it, so garbage
   collection no longer has to guess from the last use of an entry how long a program needs it. A

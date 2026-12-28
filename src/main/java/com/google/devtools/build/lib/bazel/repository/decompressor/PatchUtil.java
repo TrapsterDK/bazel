@@ -22,6 +22,7 @@ import com.github.difflib.patch.Patch;
 import com.github.difflib.patch.PatchFailedException;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Splitter;
+import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
@@ -33,6 +34,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
@@ -42,6 +44,16 @@ public class PatchUtil {
 
   private static final Pattern CHUNK_HEADER_RE =
       Pattern.compile("^@@\\s+-(?:(\\d+)(?:,(\\d+))?)\\s+\\+(?:(\\d+)(?:,(\\d+))?)\\s+@@$");
+
+  // A path that git has quoted, see quote_c_style in git's quote.c.
+  private static final String QUOTED_PATH =
+      "\"[^\"\\\\]*+(?:\\\\(?:[0-3][0-7]{2}|[abtnvfr\"\\\\])[^\"\\\\]*+)*+\"";
+
+  private static final Pattern QUOTED_PATH_RE = Pattern.compile(QUOTED_PATH);
+
+  // Two paths of which at least one is quoted. A path that isn't quoted never contains a quote.
+  private static final Pattern QUOTED_GIT_HEADER_PATHS_RE =
+      Pattern.compile("(" + QUOTED_PATH + "|[^\"]+) (" + QUOTED_PATH + "|[^\"]+)");
 
   /** The possible results of ChunkHeader.check. */
   public enum Result {
@@ -90,6 +102,9 @@ public class PatchUtil {
     RENAME_TO,
     NEW_MODE,
     NEW_FILE_MODE,
+    DELETED_FILE_MODE,
+    COPY_TO,
+    BINARY_PATCH,
     OTHER_GIT_LINE,
     CHUNK_NO_NEWLINE,
     UNKNOWN
@@ -98,10 +113,8 @@ public class PatchUtil {
   private static final String[] GIT_LINE_PREFIXES = {
     "old mode ",
     "new mode ",
-    "deleted file mode ",
     "new file mode ",
     "copy from ",
-    "copy to ",
     "rename old ",
     "rename new ",
     "similarity index ",
@@ -147,6 +160,16 @@ public class PatchUtil {
         }
         if (line.startsWith("new file mode ")) {
           return LineType.NEW_FILE_MODE;
+        }
+        if (line.startsWith("deleted file mode ")) {
+          return LineType.DELETED_FILE_MODE;
+        }
+        if (line.startsWith("copy to ")) {
+          return LineType.COPY_TO;
+        }
+        if (line.equals("GIT binary patch")
+            || (line.startsWith("Binary files ") && line.endsWith(" differ"))) {
+          return LineType.BINARY_PATCH;
         }
         for (String prefix : GIT_LINE_PREFIXES) {
           if (line.startsWith(prefix)) {
@@ -306,17 +329,103 @@ public class PatchUtil {
   }
 
   /**
-   * The path of the file that a "diff --git a/path b/path" line deletes. Both names are the same, so
-   * the line splits in the middle even if the path holds spaces.
+   * Decode a path that git has quoted because it contains special characters. Other paths are
+   * returned unchanged.
    */
-  private static String deletedPath(String gitHeaderPaths, int strip, int loc)
+  private static String unquotePath(String path) {
+    if (!QUOTED_PATH_RE.matcher(path).matches()) {
+      return path;
+    }
+    StringBuilder result = new StringBuilder();
+    for (int i = 1; i < path.length() - 1; i++) {
+      char c = path.charAt(i);
+      if (c != '\\') {
+        result.append(c);
+        continue;
+      }
+      c = path.charAt(++i);
+      if (c >= '0' && c <= '3') {
+        // Each octal escape is one byte of the path, which is also what a char of Bazel's internal
+        // string encoding stands for.
+        result.append((char) Integer.parseInt(path.substring(i, i + 3), 8));
+        i += 2;
+      } else {
+        result.append(
+            switch (c) {
+              case 'a' -> '\007';
+              case 'b' -> '\b';
+              case 't' -> '\t';
+              case 'n' -> '\n';
+              case 'v' -> '\013';
+              case 'f' -> '\f';
+              case 'r' -> '\r';
+              default -> c; // A quote or a backslash.
+            });
+      }
+    }
+    return result.toString();
+  }
+
+  /**
+   * Extract the old and the new file path, with their prefixes, from a line starting with "diff
+   * --git ". Returns an empty list if it is ambiguous where the first path ends.
+   */
+  private static ImmutableList<String> extractGitHeaderPaths(String line, int strip) {
+    String paths = line.substring("diff --git ".length());
+    Matcher m = QUOTED_GIT_HEADER_PATHS_RE.matcher(paths);
+    if (paths.contains("\"") && m.matches()) {
+      return ImmutableList.of(unquotePath(m.group(1)), unquotePath(m.group(2)));
+    }
+
+    // Git doesn't quote paths with spaces, so a line such as "diff --git a/foo bar b/foo bar" can
+    // only be split because both paths are the same apart from their prefixes. If nothing is to be
+    // stripped, there may be no prefixes, as in "diff --git foo bar foo bar".
+    ImmutableList<Integer> prefixes = strip == 0 ? ImmutableList.of(0, 1) : ImmutableList.of(strip);
+    for (int prefix : prefixes) {
+      for (int pos = paths.indexOf(' '); pos != -1; pos = paths.indexOf(' ', pos + 1)) {
+        String oldPath = paths.substring(0, pos);
+        String newPath = paths.substring(pos + 1);
+        String strippedPath = stripPath(oldPath, prefix);
+        if (!strippedPath.isEmpty() && strippedPath.equals(stripPath(newPath, prefix))) {
+          return ImmutableList.of(oldPath, newPath);
+        }
+      }
+    }
+
+    // The file is renamed or copied.
+    List<String> args = Splitter.on(' ').splitToList(paths);
+    return args.size() == 2 ? ImmutableList.copyOf(args) : ImmutableList.of();
+  }
+
+  /**
+   * Extract the old and the new file path of a renamed file, with their prefixes, from a line
+   * starting with "diff --git ". Returns an empty list if the line doesn't match the given paths,
+   * which have no prefixes. The given paths may be quoted, the returned ones aren't.
+   */
+  private static ImmutableList<String> extractRenamedGitHeaderPaths(
+      String line, String renameFrom, String renameTo) {
+    renameFrom = unquotePath(renameFrom);
+    renameTo = unquotePath(renameTo);
+    String paths = line.substring("diff --git ".length());
+    for (int pos = paths.indexOf(' '); pos != -1; pos = paths.indexOf(' ', pos + 1)) {
+      String oldPath = unquotePath(paths.substring(0, pos));
+      String newPath = unquotePath(paths.substring(pos + 1));
+      if (("/" + oldPath).endsWith("/" + renameFrom) && ("/" + newPath).endsWith("/" + renameTo)) {
+        return ImmutableList.of(oldPath, newPath);
+      }
+    }
+    return ImmutableList.of();
+  }
+
+  /** Extract the file path from a line starting with "rename from ", "rename to " or "copy to ". */
+  private static String extractUnprefixedPath(String line, String linePrefix, int strip, int loc)
       throws PatchFailedException {
-    String path = stripPath(gitHeaderPaths.substring(0, gitHeaderPaths.length() / 2), strip);
+    // Unlike in the other lines, the path has no "a/" or "b/" prefix here.
+    String path =
+        stripPath(unquotePath(line.substring(linePrefix.length()).trim()), Math.max(strip - 1, 0));
     if (path.isEmpty()) {
       throw new PatchFailedException(
-          String.format(
-              "Cannot determine file name with strip = %d at line %d:\n%s",
-              strip, loc, gitHeaderPaths));
+          String.format("Cannot determine file name from line %d:\n%s", loc, line));
     }
     return path;
   }
@@ -339,7 +448,7 @@ public class PatchUtil {
       if (path.equals("/dev/null")) {
         return null;
       }
-      path = stripPath(path, strip);
+      path = stripPath(unquotePath(path), strip);
       if (!path.isEmpty()) {
         return path;
       }
@@ -429,6 +538,7 @@ public class PatchUtil {
       Path newFile,
       String oldFileStr,
       String newFileStr,
+      boolean hasNewFileMode,
       int loc)
       throws IOException, PatchFailedException {
     // At least one of oldFile or newFile should be specified.
@@ -438,9 +548,12 @@ public class PatchUtil {
               "Wrong patch format near line %d, neither new file or old file are specified.", loc));
     }
 
-    // Does this patch look like adding a new file.
+    // Does this patch look like adding a new file. Git writes no chunk if the new file is empty.
     boolean isAddFile =
-        patch.getDeltas().size() == 1 && patch.getDeltas().get(0).getSource().getLines().isEmpty();
+        patch.getDeltas().isEmpty()
+            ? hasNewFileMode
+            : patch.getDeltas().size() == 1
+                && patch.getDeltas().get(0).getSource().getLines().isEmpty();
 
     // If this patch is not adding a new file,
     // then either old file or new file should be specified and exists,
@@ -506,6 +619,8 @@ public class PatchUtil {
     boolean isGitDiff = false;
     boolean hasRenameFrom = false;
     boolean hasRenameTo = false;
+    boolean hasNewFileMode = false;
+    boolean hasDeletedFileMode = false;
     boolean isReadingChunk = false;
     List<String> patchContent = new ArrayList<>();
     ChunkHeader header = null;
@@ -516,8 +631,8 @@ public class PatchUtil {
     int oldLineCount = 0;
     int newLineCount = 0;
     int filePermission = -1;
-    String gitHeaderPaths = null;
-    boolean isDeletion = false;
+    int gitHeaderLocation = 0;
+    String renameFrom = null;
     Result result;
 
     ImmutableList<String> patchFileLines = readFile(patchFile);
@@ -525,18 +640,6 @@ public class PatchUtil {
       // Adding an extra line to make sure last chunk also gets applied.
       String line = i < patchFileLines.size() ? patchFileLines.get(i) : "$";
       LineType type = getLineType(line, isReadingChunk, isGitDiff);
-      if (isGitDiff
-          && !isReadingChunk
-          && (line.equals("GIT binary patch") || line.startsWith("Binary files "))
-          && (singleFile == null
-              || singleFile.equals(
-                  getFilePath(
-                      deletedPath(gitHeaderPaths, strip, i), outputDirectory, i)))) {
-        throw new PatchFailedException(
-            String.format(
-                "Cannot apply the binary change to %s at line %d, only text can be patched.",
-                gitHeaderPaths, i + 1));
-      }
       // A git header line, an unknown line, or a "--- " line following a complete chunk (i.e., the
       // start of the next file in a patch without git headers) should trigger an action to apply
       // collected patch content to a file.
@@ -546,24 +649,24 @@ public class PatchUtil {
         // Renaming is a git only format
         boolean isRenaming = isGitDiff && hasRenameFrom && hasRenameTo;
 
-        if (isDeletion && patchContent.isEmpty()) {
-          Path deleted = getFilePath(deletedPath(gitHeaderPaths, strip, i), outputDirectory, i);
-          if (singleFile == null || singleFile.equals(deleted)) {
-            if (!deleted.exists(Symlinks.NOFOLLOW)) {
-              throw new PatchFailedException(
-                  String.format(
-                      "Cannot find file to delete (near line %d): %s.", i, gitHeaderPaths));
-            }
-            deleted.delete();
-          }
-        }
-
-        if (!patchContent.isEmpty() || isRenaming || filePermission != -1) {
+        if (!patchContent.isEmpty() || isRenaming || filePermission != -1 || hasDeletedFileMode) {
           // We collected something useful, let's do some checks before applying the patch.
           int patchStartLocation = i + 1 - patchContent.size();
 
           checkPatchContentIsComplete(
               patchContent, header, oldLineCount, newLineCount, patchStartLocation);
+
+          if (patchContent.isEmpty()
+              && !isRenaming
+              && singleFile == null
+              && oldFile == null
+              && newFile == null) {
+            // The git header is the only line with the file name.
+            throw new PatchFailedException(
+                String.format(
+                    "Cannot determine file name with strip = %d at line %d:\n%s",
+                    strip, gitHeaderLocation, patchFileLines.get(gitHeaderLocation - 1)));
+          }
 
           if (isRenaming) {
             if (singleFile != null) {
@@ -591,9 +694,20 @@ public class PatchUtil {
           if (singleFile == null || (singleFile.equals(newFile) && singleFile.equals(oldFile))) {
             Patch<String> patch = UnifiedDiffUtils.parseUnifiedDiff(patchContent);
             checkFilesStatusForPatching(
-                patch, oldFile, newFile, oldFileStr, newFileStr, patchStartLocation);
+                patch,
+                oldFile,
+                newFile,
+                oldFileStr,
+                newFileStr,
+                hasNewFileMode,
+                patchStartLocation);
 
-            applyPatchToFile(patch, oldFile, newFile, isRenaming, filePermission);
+            if (hasDeletedFileMode && patchContent.isEmpty()) {
+              // The file is empty, or its content was left out by `git diff --irreversible-delete`.
+              oldFile.delete();
+            } else {
+              applyPatchToFile(patch, oldFile, newFile, isRenaming, filePermission);
+            }
           }
         }
 
@@ -604,9 +718,6 @@ public class PatchUtil {
         oldFile = null;
         newFile = null;
         filePermission = -1;
-        isDeletion = false;
-        gitHeaderPaths =
-            type == LineType.GIT_HEADER ? line.substring("diff --git ".length()) : null;
         oldLineCount = 0;
         newLineCount = 0;
         isReadingChunk = false;
@@ -615,20 +726,19 @@ public class PatchUtil {
         if (isGitDiff) {
           // In case there is no line starting with +++ and --- (file permission change),
           // try to parse the file names from the line starting with "diff --git"
-          List<String> args = Splitter.on(' ').splitToList(line);
-          if (args.size() >= 4) {
-            oldFileStr = stripPath(args.get(2), strip);
-            if (!oldFileStr.isEmpty()) {
-              oldFile = getFilePath(oldFileStr, outputDirectory, i + 1);
-            }
-            newFileStr = stripPath(args.get(3), strip);
-            if (!newFileStr.isEmpty()) {
-              newFile = getFilePath(newFileStr, outputDirectory, i + 1);
-            }
+          gitHeaderLocation = i + 1;
+          List<String> paths = extractGitHeaderPaths(line, strip);
+          if (!paths.isEmpty()) {
+            oldFileStr = Strings.emptyToNull(stripPath(paths.get(0), strip));
+            oldFile = getFilePath(oldFileStr, outputDirectory, i + 1);
+            newFileStr = Strings.emptyToNull(stripPath(paths.get(1), strip));
+            newFile = getFilePath(newFileStr, outputDirectory, i + 1);
           }
         }
         hasRenameFrom = false;
         hasRenameTo = false;
+        hasNewFileMode = false;
+        hasDeletedFileMode = false;
       }
       switch (type) {
         case OLD_FILE -> {
@@ -654,6 +764,18 @@ public class PatchUtil {
                 "Wrong file mode format at line " + (i + 1) + ": " + line);
           }
           filePermission = c - '0';
+          hasNewFileMode = type == LineType.NEW_FILE_MODE;
+        }
+        case DELETED_FILE_MODE -> {
+          hasDeletedFileMode = true;
+          if (!Objects.equals(oldFileStr, newFileStr)) {
+            // The git header doesn't tell for sure which file is meant, so rely on the "--- " line.
+            oldFileStr = null;
+            oldFile = null;
+          }
+          // Same as for "+++ /dev/null", which is missing if there is no chunk.
+          newFileStr = null;
+          newFile = null;
         }
         case CHUNK_HEAD -> {
           int pos = line.indexOf("@@", 2);
@@ -717,30 +839,60 @@ public class PatchUtil {
         }
         case RENAME_FROM -> {
           hasRenameFrom = true;
+          renameFrom = line.substring("rename from ".length());
           if (oldFileStr == null) {
-            // len("rename from ") == 12
-            oldFileStr = line.substring(12).trim();
-            if (oldFileStr.isEmpty()) {
-              throw new PatchFailedException(
-                  String.format("Cannot determine file name from line %d:\n%s", i + 1, line));
-            }
+            oldFileStr = extractUnprefixedPath(line, "rename from ", strip, i + 1);
             oldFile = getFilePath(oldFileStr, outputDirectory, i + 1);
           }
         }
         case RENAME_TO -> {
           hasRenameTo = true;
           if (newFileStr == null) {
-            // len("rename to ") == 10
-            newFileStr = line.substring(10).trim();
-            if (newFileStr.isEmpty()) {
-              throw new PatchFailedException(
-                  String.format("Cannot determine file name from line %d:\n%s", i + 1, line));
-            }
+            newFileStr = extractUnprefixedPath(line, "rename to ", strip, i + 1);
             newFile = getFilePath(newFileStr, outputDirectory, i + 1);
           }
+          if (hasRenameFrom) {
+            // The git header alone can be misleading: "diff --git a/foo bar b/foo" is a rename of
+            // "foo bar", but also looks like two paths that both are "foo" without a prefix.
+            List<String> paths =
+                extractRenamedGitHeaderPaths(
+                    patchFileLines.get(gitHeaderLocation - 1),
+                    renameFrom,
+                    line.substring("rename to ".length()));
+            if (!paths.isEmpty()) {
+              oldFileStr = Strings.emptyToNull(stripPath(paths.get(0), strip));
+              oldFile = getFilePath(oldFileStr, outputDirectory, i + 1);
+              newFileStr = Strings.emptyToNull(stripPath(paths.get(1), strip));
+              newFile = getFilePath(newFileStr, outputDirectory, i + 1);
+            }
+          }
         }
-        case OTHER_GIT_LINE -> isDeletion |= line.startsWith("deleted file mode ");
-        case GIT_HEADER, UNKNOWN -> {}
+        case COPY_TO -> {
+          if (newFileStr == null) {
+            newFileStr = extractUnprefixedPath(line, "copy to ", strip, i + 1);
+            newFile = getFilePath(newFileStr, outputDirectory, i + 1);
+          }
+          if (singleFile == null || singleFile.equals(newFile)) {
+            throw new PatchFailedException(
+                String.format(
+                    "Cannot create %s at line %d, copying a file is not supported.",
+                    newFileStr, i + 1));
+          }
+        }
+        case BINARY_PATCH -> {
+          if (singleFile == null || singleFile.equals(newFile)) {
+            String fileStr = newFileStr != null ? newFileStr : oldFileStr;
+            if (fileStr == null) {
+              // The git header is ambiguous, but it still tells the user which file is meant.
+              fileStr = patchFileLines.get(gitHeaderLocation - 1);
+            }
+            throw new PatchFailedException(
+                String.format(
+                    "Cannot patch %s at line %d, binary patches are not supported.",
+                    fileStr, i + 1));
+          }
+        }
+        case OTHER_GIT_LINE, GIT_HEADER, UNKNOWN -> {}
       }
     }
   }
