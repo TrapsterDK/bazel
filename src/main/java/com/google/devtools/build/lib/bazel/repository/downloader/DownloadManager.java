@@ -65,6 +65,16 @@ import javax.annotation.Nullable;
  * to disk.
  */
 public class DownloadManager {
+  /**
+   * How many fetches may wait for a running download without holding a Skyframe thread.
+   *
+   * <p>This keeps down the memory that waiting fetches need if there are many repos. It doesn't
+   * limit the downloads themselves: a fetch can have started several, but only waits for one at a
+   * time.
+   */
+  @VisibleForTesting public static final int MAX_YIELDED_FETCHES = 256;
+
+  private final Semaphore yieldPermits = new Semaphore(MAX_YIELDED_FETCHES);
   private final DownloadCache downloadCache;
   private ImmutableList<Path> distdir = ImmutableList.of();
   private UrlRewriter rewriter;
@@ -73,10 +83,6 @@ public class DownloadManager {
   private final ExtendedEventHandler eventHandler;
   private boolean disableDownload = false;
   private int retries = 0;
-
-  /** One permit for each running download that a fetch waits for without a Skyframe thread. */
-  private Semaphore yieldPermits = new Semaphore(0);
-
   @Nullable private Credentials netrcCreds;
   private CredentialFactory credentialFactory = StaticCredentials::new;
 
@@ -119,17 +125,6 @@ public class DownloadManager {
   public void setRetries(int retries) {
     checkArgument(retries >= 0, "Invalid retries");
     this.retries = retries;
-  }
-
-  /**
-   * Sets how many downloads may run while the fetches that wait for them hold no Skyframe thread.
-   *
-   * <p>The HTTP downloader limits the connections per host, but the remote downloader sends every
-   * request right away, so without this limit the requests would grow with the number of repos.
-   */
-  public void setMaxBackgroundDownloads(int maxBackgroundDownloads) {
-    checkArgument(maxBackgroundDownloads >= 0, "Invalid maximum of background downloads");
-    this.yieldPermits = new Semaphore(maxBackgroundDownloads);
   }
 
   public void setNetrcCreds(Credentials netrcCreds) {
@@ -176,13 +171,12 @@ public class DownloadManager {
    * If not, it has to keep its thread while it waits.
    */
   public boolean tryAcquireYieldPermit(ListenableFuture<?> download) {
-    Semaphore permits = yieldPermits;
-    if (!permits.tryAcquire()) {
+    if (!yieldPermits.tryAcquire()) {
       return false;
     }
     // Not when the caller gets a thread back: that can take long if many fetches wait for one, and
     // new fetches would hold their threads in the meantime although few downloads are running.
-    download.addListener(permits::release, directExecutor());
+    download.addListener(yieldPermits::release, directExecutor());
     return true;
   }
 

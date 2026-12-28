@@ -344,8 +344,7 @@ Filed upstream:
   (devhusdk/bazel run 51320105033).
 
 - Don't hold a Skyframe thread while a repo waits for a download (#33853, issue #33852).
-  `--experimental_max_background_repo_downloads` limits how many downloads run without one; 0 turns
-  this off.
+  At most 256 fetches wait without one.
 - Log source directories from their metadata in the compact execution log (#33833), instead of
   reading and digesting all their files again on the thread of the first action that uses them. For
   that, Bazel now also keeps the digests of files that the remote repo contents cache has in memory.
