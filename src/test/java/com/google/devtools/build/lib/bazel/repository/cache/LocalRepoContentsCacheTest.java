@@ -2872,6 +2872,34 @@ public final class LocalRepoContentsCacheTest {
   }
 
   @Test
+  public void freeSpace_countsOnlyWhatDeletingHardLinkedFilesFrees() throws Exception {
+    // Windows has no link counts.
+    assumeFalse(OS.getCurrent() == OS.WINDOWS);
+    var cachePath = newCachePath();
+    var linked = addSizedRepo(cachePath, "a", 1000, 100);
+    var partlyLinked = addSizedRepo(cachePath, "b", 1000, 200);
+    var oldest = addSizedRepo(cachePath, "c", 1000, 300);
+    var newest = addSizedRepo(cachePath, "d", 1000, 400);
+    // The files of repos in output bases, which stay on disk.
+    var outputBase = cachePath.getParentDirectory().getChild(cachePath.getBaseName() + "_repos");
+    outputBase.createDirectory();
+    linked.getChild("data").createHardLink(outputBase.getChild("a"));
+    partlyLinked.getChild("data").createHardLink(outputBase.getChild("b"));
+    // Links within an entry go away with it.
+    oldest.getChild("data").createHardLink(oldest.getChild("data2"));
+    FileSystemUtils.writeContent(partlyLinked.getChild("own"), new byte[10]);
+
+    // 500 bytes are missing.
+    freeSpace(cachePath, 1000);
+
+    // Deleting it would free nothing.
+    assertThat(linked.exists()).isTrue();
+    assertThat(partlyLinked.exists()).isFalse();
+    assertThat(oldest.exists()).isFalse();
+    assertThat(newest.exists()).isTrue();
+  }
+
+  @Test
   public void linkIntoCache_linksOnlyTheGivenPaths() throws Exception {
     Path outputBase = newCachePath();
     Path repoDir = addFetchedRepo(outputBase);

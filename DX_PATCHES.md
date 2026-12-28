@@ -695,6 +695,9 @@ Not filed yet:
   own copy. Only files that belong to the repo and are unchanged are linked. A repo that commands
   read in part isn't added, since completing it would add downloads. That includes most repos whose
   files only actions read: Bazel reads `BUILD` files from memory.
+- `--repo_contents_cache_gc_min_free_space` doesn't count files of an entry that are hard linked
+  elsewhere too as freed, and keeps entries whose deletion would free nothing. Windows has no link
+  counts, so there they still count in full.
 - Keep the entries that repos of the running server link under `--repo_contents_cache_gc_max_size`
   and `--repo_contents_cache_gc_min_free_space`, also between commands, and warn when that keeps the
   cache over its size limit. Deleting them left dangling links, and a workspace that needs more than

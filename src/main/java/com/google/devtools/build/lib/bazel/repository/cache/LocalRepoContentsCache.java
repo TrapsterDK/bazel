@@ -3137,7 +3137,7 @@ public final class LocalRepoContentsCache {
   private static Map<String, Object> unixAttributes(Path path) throws IOException {
     return Files.readAttributes(
         path.getFileSystem().getNioPath(path.asFragment()),
-        "unix:mode,nlink,size,ctime",
+        "unix:mode,nlink,size,ctime,ino",
         LinkOption.NOFOLLOW_LINKS);
   }
 
@@ -3314,7 +3314,9 @@ public final class LocalRepoContentsCache {
    * any command used one since they were listed or they can't be moved.
    *
    * @param countStart the {@link #linkCountStart} from before the contents were listed
-   * @return the size of the contents, or 0 if this didn't move them
+   * @return how many bytes deleting the contents frees, or 0 if this didn't move them. Contents
+   *     that would free nothing are kept: files of an entry may be hard links to those of a repo in
+   *     an output base, which keep the space in use.
    */
   private long collectIfUnused(
       CachedContents contents, Instant countStart, LeaseReader leases, Path trashDir)
@@ -3325,6 +3327,13 @@ public final class LocalRepoContentsCache {
     long size;
     try {
       size = getSize(contents);
+      long keptSize = sizeKeptByHardLinks(contentsDirOf(contents));
+      if (keptSize > 0) {
+        size -= keptSize;
+        if (size <= 0) {
+          return 0;
+        }
+      }
     } catch (IOException e) {
       // Deleted by another garbage collection while measuring it.
       return 0;
@@ -3682,6 +3691,49 @@ public final class LocalRepoContentsCache {
         pending.addAll(current.getDirectoryEntries());
       } else {
         size += status.getSize();
+      }
+    }
+    return size;
+  }
+
+  private Path contentsDirOf(CachedContents contents) {
+    return contents.sharedContents() == null
+        ? contents.entries().get(0).candidate().contentsDir()
+        : sharedContentsDir().getChild(contents.sharedContents());
+  }
+
+  /**
+   * Returns how much of the {@link #treeSize} of {@code dir} deleting it doesn't free, because
+   * files also have hard links outside of it or are counted once for each link in it. Returns 0
+   * where link counts are unavailable, as on Windows.
+   */
+  private static long sizeKeptByHardLinks(Path dir) throws InterruptedException, IOException {
+    long size = 0;
+    var linksSeen = new HashMap<Object, Integer>();
+    var pending = new ArrayDeque<Path>();
+    pending.add(dir);
+    while (!pending.isEmpty()) {
+      if (Thread.interrupted()) {
+        throw new InterruptedException();
+      }
+      Path current = pending.remove();
+      for (Dirent dirent : current.readdir(Symlinks.NOFOLLOW)) {
+        Path child = current.getChild(dirent.getName());
+        if (dirent.getType() == Dirent.Type.DIRECTORY) {
+          pending.add(child);
+        } else if (dirent.getType() == Dirent.Type.FILE) {
+          Map<String, Object> attributes;
+          try {
+            attributes = unixAttributes(child);
+          } catch (UnsupportedOperationException | IllegalArgumentException e) {
+            return 0;
+          }
+          int links = (int) attributes.get("nlink");
+          // Deleting the last link frees the file.
+          if (links > 1 && linksSeen.merge(attributes.get("ino"), 1, Integer::sum) < links) {
+            size += (long) attributes.get("size");
+          }
+        }
       }
     }
     return size;
