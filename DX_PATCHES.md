@@ -241,8 +241,8 @@ One commit per PR, its head adapted to the base where needed.
   directories with the same mtime when source directories aren't tracked, so two actions that were
   prepared at the same time could swap their subtrees and store results under the wrong remote and
   disk cache keys. The digest of a source directory is the one that upstream computes. Up to dx14 the
-  fork changed it instead, which missed a symlink inside the directory that was pointed at another
-  directory with the same contents.
+  fork changed it instead, which missed one change that upstream notices: a symlink inside the
+  directory that is pointed at another directory with the same contents and an empty directory in it.
 - Write the source directories of repos kept in memory to disk once per command instead of once per
   local action (#32153, fixes #32416). Ported without its symlink part, which the fork's own check
   in `plantSymlink` covers. The fork's follow-up commit makes the write hold the materialization
