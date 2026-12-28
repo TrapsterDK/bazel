@@ -450,10 +450,14 @@ public class FileSystemUtils {
       // system).
       try {
         Files.copy(fromNio, toNio, REPLACE_EXISTING, COPY_ATTRIBUTES);
+        return;
       } catch (IOException e) {
-        throw translateNioToIoException(from.asFragment(), e);
+        // The file system may know more files than those on disk, e.g. those that a symlink on disk
+        // leads to in a repo served from memory.
+        if (Files.exists(fromNio) || !from.exists()) {
+          throw translateNioToIoException(from.asFragment(), e);
+        }
       }
-      return;
     }
     // Target may be a symlink, in which case we should not follow it.
     to.delete();

@@ -1899,6 +1899,23 @@ public final class RemoteExternalOverlayFileSystemTest {
   }
 
   @Test
+  public void copyFile_symlinkIntoCachedRepo_copiesContents() throws Exception {
+    var root = createExternalRootOnDisk();
+    createSymlink(root.getRelative("native/link"), "../repo/dir/data");
+    var overlay = newOverlayWithDataFile(root.getFileSystem(), root.asFragment());
+    try {
+      var nativeRepo = overlay.getPath(root.asFragment()).getChild("native");
+
+      FileSystemUtils.copyFile(nativeRepo.getChild("link"), nativeRepo.getChild("copy"));
+
+      assertThat(FileSystemUtils.readContent(root.getRelative("native/copy"), UTF_8))
+          .isEqualTo("contents");
+    } finally {
+      overlay.afterCommand();
+    }
+  }
+
+  @Test
   public void ensureMaterialized_symlinkThroughDirectorySymlink_materializesTargetRepo()
       throws Exception {
     var nativeFs = new InMemoryFileSystem(DigestHashFunction.SHA256);
