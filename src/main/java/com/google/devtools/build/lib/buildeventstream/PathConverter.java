@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.buildeventstream;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.vfs.Path;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -44,7 +45,8 @@ public interface PathConverter {
     }
 
     /**
-     * Returns the path encoded as an {@link URI}.
+     * Returns the path encoded as an {@link URI}. Both strings are internal strings, see {@link
+     * StringEncoding}.
      *
      * <p>This concrete implementation returns URIs with "file" as the scheme. For Example: - On
      * Unix the path "/tmp/foo bar.txt" will be encoded as "file:///tmp/foo%20bar.txt". - On Windows
@@ -60,17 +62,21 @@ public interface PathConverter {
         path = "/" + path;
       }
       try {
-        return new URI(
-                "file",
-                // Needs to be "" instead of null, so that toString() will append "//" after the
-                // scheme.
-                // We need this for backwards compatibility reasons as some consumers of the BEP are
-                // broken.
-                "",
-                path,
-                null,
-                null)
-            .toString();
+        String uri =
+            new URI(
+                    "file",
+                    // Needs to be "" instead of null, so that toString() will append "//" after the
+                    // scheme.
+                    // We need this for backwards compatibility reasons as some consumers of the BEP
+                    // are broken.
+                    "",
+                    // URI percent-encodes U+0080 to U+00A0, so it must not see the UTF-8 bytes of
+                    // the internal string as characters.
+                    StringEncoding.internalToUnicode(path),
+                    null,
+                    null)
+                .toString();
+        return StringEncoding.unicodeToInternal(uri);
       } catch (URISyntaxException e) {
         throw new IllegalStateException(e);
       }

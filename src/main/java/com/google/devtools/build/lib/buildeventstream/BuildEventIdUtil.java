@@ -189,7 +189,7 @@ public final class BuildEventIdUtil {
     BuildEventId.TargetConfiguredId configuredId =
         BuildEventId.TargetConfiguredId.newBuilder()
             .setLabel(internLabel(label))
-            .setAspect(aspect)
+            .setAspect(StringEncoding.internalToUnicode(aspect))
             .build();
     return BuildEventId.newBuilder().setTargetConfigured(configuredId).build();
   }
@@ -235,7 +235,7 @@ public final class BuildEventIdUtil {
         BuildEventId.TargetCompletedId.newBuilder()
             .setLabel(internLabel(target))
             .setConfiguration(configId)
-            .setAspect(aspect)
+            .setAspect(StringEncoding.internalToUnicode(aspect))
             .build();
     return BuildEventId.newBuilder().setTargetCompleted(targetId).build();
   }

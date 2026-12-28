@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.buildeventstream;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
 
 import com.google.devtools.build.lib.buildeventstream.PathConverter.FileUriPathConverter;
 import org.junit.Test;
@@ -28,6 +29,14 @@ public class PathConverterTest {
   public void testPathToUriString() {
     assertThat(FileUriPathConverter.pathToUriString("/foo/bar"))
         .isEqualTo("file:///foo/bar");
+  }
+
+  @Test
+  public void testNonAsciiPath() {
+    // The UTF-8 encodings of these characters contain the bytes 0x84 and 0xA0, which URI would
+    // percent-encode if they were characters.
+    assertThat(FileUriPathConverter.pathToUriString(unicodeToInternal("/foo/Äà")))
+        .isEqualTo(unicodeToInternal("file:///foo/Äà"));
   }
 
   @Test

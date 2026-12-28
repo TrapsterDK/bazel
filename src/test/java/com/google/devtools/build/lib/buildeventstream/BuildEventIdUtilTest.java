@@ -16,7 +16,9 @@ package com.google.devtools.build.lib.buildeventstream;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
 
+import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -25,11 +27,44 @@ import org.junit.runners.JUnit4;
 @RunWith(JUnit4.class)
 public final class BuildEventIdUtilTest {
 
+  private static final Label LABEL =
+      Label.parseCanonicalUnchecked(unicodeToInternal("//pkg:my_helper_ü"));
+
   @Test
   public void labelsAreUnicodeStrings() {
-    Label label = Label.parseCanonicalUnchecked(unicodeToInternal("//pkg:my_helper_ü"));
-
-    assertThat(BuildEventIdUtil.targetConfigured(label).getTargetConfigured().getLabel())
+    assertThat(BuildEventIdUtil.targetConfigured(LABEL).getTargetConfigured().getLabel())
         .isEqualTo("//pkg:my_helper_ü");
+  }
+
+  @Test
+  public void aspectsAreUnicodeStrings() {
+    String aspect = unicodeToInternal("//pkg:ü.bzl%aspect");
+
+    assertThat(BuildEventIdUtil.aspectConfigured(LABEL, aspect).getTargetConfigured().getAspect())
+        .isEqualTo("//pkg:ü.bzl%aspect");
+    assertThat(
+            BuildEventIdUtil.aspectCompleted(LABEL, BuildEventIdUtil.nullConfigurationId(), aspect)
+                .getTargetCompleted()
+                .getAspect())
+        .isEqualTo("//pkg:ü.bzl%aspect");
+  }
+
+  @Test
+  public void targetPatternsAreUnicodeStrings() {
+    assertThat(
+            BuildEventIdUtil.targetPatternExpanded(
+                    ImmutableList.of("//foo/...", unicodeToInternal("//ü/...")))
+                .getPattern()
+                .getPatternList())
+        .containsExactly("//foo/...", "//ü/...")
+        .inOrder();
+  }
+
+  @Test
+  public void primaryOutputsAreUnicodeStrings() {
+    PathFragment path = PathFragment.create(unicodeToInternal("bazel-out/bin/pkg/ü"));
+
+    assertThat(BuildEventIdUtil.actionCompleted(path).getActionCompleted().getPrimaryOutput())
+        .isEqualTo("bazel-out/bin/pkg/ü");
   }
 }

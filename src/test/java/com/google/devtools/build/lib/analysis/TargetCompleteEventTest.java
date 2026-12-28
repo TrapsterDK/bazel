@@ -15,10 +15,12 @@
 package com.google.devtools.build.lib.analysis;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSortedSet;
 import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.actions.ActionInputMap;
 import com.google.devtools.build.lib.actions.Artifact;
@@ -32,14 +34,21 @@ import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.analysis.TopLevelArtifactHelper.ArtifactsToBuild;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.util.AnalysisTestCase;
+import com.google.devtools.build.lib.buildeventstream.ArtifactGroupNamer;
 import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile;
 import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile.LocalFileType;
+import com.google.devtools.build.lib.buildeventstream.BuildEventContext;
+import com.google.devtools.build.lib.buildeventstream.BuildEventProtocolOptions;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId.NamedSetOfFilesId;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.File;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.TargetComplete;
+import com.google.devtools.build.lib.buildeventstream.PathConverter;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetAndData;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
+import com.google.devtools.common.options.Options;
 import java.util.Map;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -210,6 +219,48 @@ public class TargetCompleteEventTest extends AnalysisTestCase {
   }
 
   @Test
+  public void testTagsAndOutputGroupsAreUnicodeStrings() throws Exception {
+    scratch.file(
+        "defs.bzl",
+        unicodeToInternal(
+            """
+            def _impl(ctx):
+                return OutputGroupInfo(**{"group_ü": depset(ctx.files.srcs)})
+
+            group = rule(_impl, attrs = {"srcs": attr.label_list(allow_files = True)})
+            """));
+    scratch.file(
+        "BUILD",
+        unicodeToInternal(
+            """
+            load(":defs.bzl", "group")
+            group(name = "files", srcs = ["file"], tags = ["tag_ü"])
+            """));
+    scratch.file("file", "content does not matter");
+    ConfiguredTargetAndData ctAndData = getCtAndData("//:files");
+    ArtifactsToBuild artifactsToBuild =
+        TopLevelArtifactHelper.getAllArtifactsToBuild(
+            ctAndData.getConfiguredTarget(),
+            new TopLevelArtifactContext(
+                /* runTestsExclusively= */ false,
+                ImmutableSortedSet.of(unicodeToInternal("group_ü")),
+                /* failOnUnknownOutputGroups= */ false,
+                /* forRunCommand= */ false));
+    TargetCompleteEvent event =
+        TargetCompleteEvent.successfulBuild(
+            ctAndData,
+            getCompletionContext(ImmutableMap.of(), ImmutableMap.of()),
+            artifactsToBuild.getAllArtifactsByOutputGroup(),
+            /* announceTargetSummary= */ false);
+
+    TargetComplete completed = event.asStreamProto(new FakeBuildEventContext()).getCompleted();
+
+    assertThat(completed.getTagList()).containsExactly("tag_ü");
+    assertThat(Iterables.getOnlyElement(completed.getOutputGroupList()).getName())
+        .isEqualTo("group_ü");
+  }
+
+  @Test
   public void testFileProtoFromExternalSourceArtifact() throws Exception {
     ArtifactRoot externalRoot =
         ArtifactRoot.asExternalSourceRoot(Root.fromPath(scratch.dir("/output_base/external/foo")));
@@ -268,5 +319,22 @@ public class TargetCompleteEventTest extends AnalysisTestCase {
     metadata.forEach(inputMap::put);
     treeMetadata.forEach(inputMap::putTreeArtifact);
     return new CompletionContext(ArtifactPathResolver.IDENTITY, inputMap);
+  }
+
+  private static final class FakeBuildEventContext implements BuildEventContext {
+    @Override
+    public PathConverter pathConverter() {
+      return PathConverter.NO_CONVERSION;
+    }
+
+    @Override
+    public ArtifactGroupNamer artifactGroupNamer() {
+      return node -> NamedSetOfFilesId.getDefaultInstance();
+    }
+
+    @Override
+    public BuildEventProtocolOptions getOptions() {
+      return Options.getDefaults(BuildEventProtocolOptions.class);
+    }
   }
 }
