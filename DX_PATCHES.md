@@ -699,6 +699,9 @@ Not filed yet:
   `--repo_contents_cache`, also if the cache is disabled now, so that another server's garbage
   collection keeps them while a command uses them. An entry in a cache that can't be locked, such as
   a read-only one, is used without a lease. Belongs to #33172.
+- Don't run the coverage post-processing spawn of a test that has neither a merger nor an LLVM
+  collector (branch `dx-skip-empty-coverage-merge`). It only created an empty `coverage.dat`, which
+  Bazel now does itself. In one coverage run of rules_dx, that was 4,423 of 129,293 spawns.
 
 Kept until the base has the upstream fix, which needs master code that the base lacks:
 
