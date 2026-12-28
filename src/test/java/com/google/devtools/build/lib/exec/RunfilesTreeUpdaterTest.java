@@ -104,8 +104,6 @@ public final class RunfilesTreeUpdaterTest {
   /** Shows that the tree is as SymlinkTreeAction left it. */
   private final Path treeStamp = execRoot.getRelative("out/tool.runfiles_stamp");
 
-  private final SharedRunfilesCopies sharedCopies =
-      new SharedRunfilesCopies(execRoot.getChild("copies"));
   private final TreeMap<PathFragment, Artifact> mapping = new TreeMap<>();
   private final StoredEventHandler eventHandler =
       new StoredEventHandler() {
@@ -158,12 +156,12 @@ public final class RunfilesTreeUpdaterTest {
 
     updateRunfiles();
 
-    // The output manifest and the input manifest. The copy is known not to have changed.
-    assertThat(DigestUtils.getCacheStats().missCount()).isEqualTo(1 + 2);
+    // The copy, the output manifest and the input manifest.
+    assertThat(DigestUtils.getCacheStats().missCount()).isEqualTo(1 + 3);
 
     updateRunfiles();
 
-    assertThat(DigestUtils.getCacheStats().missCount()).isEqualTo(1 + 2);
+    assertThat(DigestUtils.getCacheStats().missCount()).isEqualTo(1 + 3);
   }
 
   @Test
@@ -193,7 +191,6 @@ public final class RunfilesTreeUpdaterTest {
     addFile("file", "content");
     updateRunfiles();
 
-    runfile("file").setWritable(true);
     FileSystemUtils.writeContent(runfile("file"), UTF_8, "CONTENT");
     updateRunfiles();
 
@@ -297,7 +294,7 @@ public final class RunfilesTreeUpdaterTest {
     fs.setEmulateSymlinks(true);
     Artifact file = addArtifact("file");
     addFile("other", "old");
-    var updater = new RunfilesTreeUpdater(execRoot, eventHandler, sharedCopies);
+    var updater = new RunfilesTreeUpdater(execRoot, eventHandler);
     // The spawn doesn't prefetch its inputs.
     updateRunfiles(updater);
     assertThat(runfile("file").isSymbolicLink()).isTrue();
@@ -318,7 +315,7 @@ public final class RunfilesTreeUpdaterTest {
     fs.setEmulateSymlinks(true);
     Artifact file = addArtifact("file");
     RunfilesTree tree = createRunfilesTree();
-    var updater = new RunfilesTreeUpdater(execRoot, eventHandler, sharedCopies);
+    var updater = new RunfilesTreeUpdater(execRoot, eventHandler);
     var waiter =
         new TestThread(
             () -> {
@@ -356,7 +353,7 @@ public final class RunfilesTreeUpdaterTest {
     symlink.getPath().createSymbolicLink(PathFragment.create("/dangling"));
     mapping.put(PathFragment.create("_main/symlink"), symlink);
     addFile("file", "content");
-    var updater = new RunfilesTreeUpdater(execRoot, eventHandler, sharedCopies);
+    var updater = new RunfilesTreeUpdater(execRoot, eventHandler);
     updateRunfiles(updater);
 
     runfile("file").delete();
@@ -374,7 +371,7 @@ public final class RunfilesTreeUpdaterTest {
         new StaticInputMetadataProvider(
             ImmutableMap.of(dir, FileArtifactValue.createForDirectoryWithMtime(1)));
     addFile("file", "content");
-    var updater = new RunfilesTreeUpdater(execRoot, eventHandler, sharedCopies);
+    var updater = new RunfilesTreeUpdater(execRoot, eventHandler);
     updateRunfiles(updater, metadataProvider);
     assertSymlink("dir", dir);
 
@@ -545,7 +542,7 @@ public final class RunfilesTreeUpdaterTest {
 
   /** Updates the runfiles tree as a new command would. */
   private void updateRunfiles() throws Exception {
-    updateRunfiles(new RunfilesTreeUpdater(execRoot, eventHandler, sharedCopies));
+    updateRunfiles(new RunfilesTreeUpdater(execRoot, eventHandler));
   }
 
   private void updateRunfiles(RunfilesTreeUpdater updater) throws Exception {
