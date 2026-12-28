@@ -159,6 +159,12 @@ One commit per PR, its head adapted to the base where needed.
   subtree with a file that is mapped to a different path isn't reused.
   The garbage collector drops unused subtrees when the heap fills up, instead of the fixed limit of
   #33353.
+- Build fewer intermediate paths for each spawn: map output paths in one step (#32504), reuse
+  directory names in `PathCanonicalizer` (#34022, on top of the merged #32970), resolve a path once
+  when classifying external files (#33697), don't map tree artifacts again for each discovered
+  header (#33694), keep the paths of `.d` files relative (the first commit of #32737) and don't
+  create package identifiers for discovered headers (the merged #32968). In #33697, the parent of the
+  repo contents cache is still classified as part of it.
 - Run path mapped spawns on Windows in a hard link execroot, the `hardlink-sandbox` strategy
   (#33406, fixes #33405).
 - Resolve each external parent directory once per prefetcher (#33493).
