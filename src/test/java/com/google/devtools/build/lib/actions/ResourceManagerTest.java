@@ -1344,10 +1344,30 @@ public final class ResourceManagerTest {
   @Test
   public void preventStarvation_missingTestSlot_leavesCpusToOthers() throws Exception {
     preventStarvationWithTwoCpus();
-    checkCpusAreCollectedLast(
-        ResourceSet.create(cpus(1), /* localTestCount= */ 1),
-        ResourceSet.create(cpus(2), /* localTestCount= */ 1),
-        ResourceSet.createWithLocalTestCount(1));
+    AsyncRequest holder = new AsyncRequest(ResourceSet.create(cpus(1), /* localTestCount= */ 1));
+    assertThat(holder.isGranted(1)).isTrue();
+    AsyncRequest wideTest = new AsyncRequest(ResourceSet.create(cpus(2), /* localTestCount= */ 1));
+    assertThat(wideTest.isGranted(1)).isFalse();
+    AsyncRequest running = new AsyncRequest(0, 1);
+    assertThat(running.isGranted(2)).isTrue();
+    AsyncRequest otherTest = new AsyncRequest(ResourceSet.createWithLocalTestCount(1));
+    assertThat(otherTest.isGranted(2)).isFalse();
+
+    holder.release();
+
+    // Keeps the test slot and waits for the second CPU, but doesn't keep build actions from it.
+    assertThat(manager.getWaitCount()).isEqualTo(2);
+    AsyncRequest buildAction = new AsyncRequest(0, 1);
+    assertThat(buildAction.isGranted(3)).isTrue();
+
+    running.release();
+    assertThat(manager.getWaitCount()).isEqualTo(2);
+    buildAction.release();
+    assertThat(wideTest.isGranted(3)).isTrue();
+    assertThat(manager.getWaitCount()).isEqualTo(1);
+    wideTest.release();
+    otherTest.release();
+    assertThat(manager.inUse()).isFalse();
   }
 
   @Test
