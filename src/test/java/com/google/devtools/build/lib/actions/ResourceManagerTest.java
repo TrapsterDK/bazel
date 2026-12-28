@@ -1694,6 +1694,115 @@ public final class ResourceManagerTest {
     assertThat(manager.inUse()).isFalse();
   }
 
+  /** Two CPUs and enough slots for all tests. */
+  private void makeTwoCpusAvailable(boolean preventStarvation) {
+    manager.setAvailableResources(
+        ResourceSet.create(
+            ImmutableMap.of(ResourceSet.MEMORY, 1000.0, ResourceSet.CPU, 2.0),
+            /* localTestCount= */ 10));
+    manager.setPreventLocalStarvation(preventStarvation);
+  }
+
+  private static ResourceSet testWithCpus(double cpu) {
+    return ResourceSet.create(cpus(cpu), /* localTestCount= */ 1);
+  }
+
+  /** Checks that a build action gets the CPUs of a test that ends before an older waiting test. */
+  private void checkWaitingBuildActionPassesTest() throws Exception {
+    AsyncRequest running = new AsyncRequest(testWithCpus(2));
+    assertThat(running.isGranted(1)).isTrue();
+    AsyncRequest test = new AsyncRequest(testWithCpus(2));
+    assertThat(test.isGranted(1)).isFalse();
+    AsyncRequest buildAction = new AsyncRequest(0, 2);
+    assertThat(buildAction.isGranted(2)).isFalse();
+
+    running.release();
+
+    assertThat(buildAction.isGranted(2)).isTrue();
+    assertThat(test.isGranted(1)).isFalse();
+    buildAction.release();
+    test.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void waitingBuildActionPassesWaitingTest() throws Exception {
+    makeTwoCpusAvailable(/* preventStarvation= */ false);
+    checkWaitingBuildActionPassesTest();
+  }
+
+  @Test
+  public void preventStarvation_waitingBuildActionPassesWaitingTest()
+      throws Exception {
+    makeTwoCpusAvailable(/* preventStarvation= */ true);
+    checkWaitingBuildActionPassesTest();
+  }
+
+  @Test
+  public void preventStarvation_newBuildActionGetsWhatIsReservedForTest() throws Exception {
+    makeTwoCpusAvailable(/* preventStarvation= */ true);
+    AsyncRequest running = new AsyncRequest(0, 1);
+    assertThat(running.isGranted(1)).isTrue();
+    AsyncRequest wideTest = new AsyncRequest(testWithCpus(2));
+    assertThat(wideTest.isGranted(1)).isFalse();
+
+    // The free CPU is kept from everything else.
+    AsyncRequest narrowTest = new AsyncRequest(testWithCpus(1));
+    assertThat(narrowTest.isGranted(2)).isFalse();
+    AsyncRequest dynamic =
+        new AsyncRequest(ResourceSet.create(cpus(1)), ResourcePriority.DYNAMIC_WORKER);
+    assertThat(dynamic.isGranted(3)).isFalse();
+    AsyncRequest buildAction = new AsyncRequest(0, 1);
+    assertThat(buildAction.isGranted(4)).isTrue();
+
+    // Without build actions, the tests get their turn in order.
+    buildAction.release();
+    assertThat(manager.getWaitCount()).isEqualTo(3);
+    running.release();
+    assertThat(wideTest.isGranted(3)).isTrue();
+    assertThat(manager.getWaitCount()).isEqualTo(2);
+    wideTest.release();
+    narrowTest.release();
+    dynamic.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void preventStarvation_testDoesNotPassWaitingBuildAction() throws Exception {
+    makeTwoCpusAvailable(/* preventStarvation= */ true);
+    AsyncRequest running = new AsyncRequest(0, 1);
+    assertThat(running.isGranted(1)).isTrue();
+    AsyncRequest wideBuildAction = new AsyncRequest(0, 2);
+    assertThat(wideBuildAction.isGranted(1)).isFalse();
+    AsyncRequest test = new AsyncRequest(testWithCpus(1));
+    assertThat(test.isGranted(2)).isFalse();
+
+    running.release();
+    assertThat(wideBuildAction.isGranted(2)).isTrue();
+    assertThat(test.isGranted(1)).isFalse();
+    wideBuildAction.release();
+    test.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void preventStarvation_interruptedTestBlocksNobody() throws Exception {
+    makeTwoCpusAvailable(/* preventStarvation= */ true);
+    AsyncRequest running = new AsyncRequest(0, 1);
+    assertThat(running.isGranted(1)).isTrue();
+    AsyncRequest wideTest = new AsyncRequest(testWithCpus(2));
+    assertThat(wideTest.isGranted(1)).isFalse();
+    AsyncRequest narrowTest = new AsyncRequest(testWithCpus(1));
+    assertThat(narrowTest.isGranted(2)).isFalse();
+
+    wideTest.interrupt();
+
+    assertThat(narrowTest.isGranted(1)).isTrue();
+    narrowTest.release();
+    running.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
   synchronized boolean isAvailable(ResourceManager rm, double ram, double cpu, int localTestCount) {
     return rm.areResourcesAvailable(ResourceSet.create(ram, cpu, localTestCount));
   }

@@ -586,7 +586,8 @@ public abstract class ExecutionOptions extends OptionsBase {
       effectTags = {OptionEffectTag.EXECUTION},
       metadataTags = {OptionMetadataTag.EXPERIMENTAL},
       help =
-          "If set, local actions get each resource in the order in which they asked for it. An"
+          "If set, local actions get each resource in the order in which they asked for it, except"
+              + " that tests always let waiting build actions go first. An"
               + " action that needs several CPUs, for example, is no longer passed by actions that"
               + " need only one, for as long as there are any. Actions that don't need the"
               + " missing resource can still start. The cost: CPUs and other resources can be idle"
