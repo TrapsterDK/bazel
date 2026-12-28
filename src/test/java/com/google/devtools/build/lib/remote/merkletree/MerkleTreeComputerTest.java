@@ -33,6 +33,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
@@ -70,6 +71,7 @@ import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.util.DeterministicWriter;
 import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -84,6 +86,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -679,6 +682,80 @@ public class MerkleTreeComputerTest {
     }
 
     assertThat(uploader.ensureInputsPresentCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void sourceDirectoriesWithEqualMetadata_getTheirOwnSubtrees(
+      @TestParameter boolean trackSourceDirectories) throws Exception {
+    var outerListed = new CountDownLatch(1);
+    var outerContinue = new CountDownLatch(1);
+    var outerPath = PathFragment.create("/src/dir");
+    var fs =
+        new InMemoryFileSystem(new JavaClock(), DigestHashFunction.SHA256) {
+          @Override
+          public Collection<Dirent> readdir(PathFragment path, boolean followSymlinks)
+              throws IOException {
+            if (path.equals(outerPath)) {
+              outerListed.countDown();
+              Uninterruptibles.awaitUninterruptibly(outerContinue);
+            }
+            return super.readdir(path, followSymlinks);
+          }
+        };
+    var sourceRoot = ArtifactRoot.asSourceRoot(Root.fromPath(fs.getPath("/src")));
+    var outer = ActionsTestUtil.createArtifactWithExecPath(sourceRoot, PathFragment.create("dir"));
+    var inner =
+        ActionsTestUtil.createArtifactWithExecPath(sourceRoot, PathFragment.create("dir/sub"));
+    inner.getPath().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(inner.getPath().getChild("file"), "content");
+    var metadata = new FakeActionInputFileCache();
+    // Both directories have the same mtime, and the same digest since there is only one file.
+    for (var directory : ImmutableList.of(outer, inner)) {
+      metadata.put(
+          directory,
+          trackSourceDirectories
+              ? FileArtifactValue.createForDirectoryWithHash(new byte[] {1})
+              : FileArtifactValue.createForDirectoryWithMtime(1));
+    }
+    var outerSpawn = new SpawnBuilder().withInputs(outer).build();
+    var innerSpawn = new SpawnBuilder().withInputs(inner).build();
+    var computer = createMerkleTreeComputer(/* uploader= */ null);
+
+    var executor = Executors.newFixedThreadPool(2);
+    try {
+      var outerTree = executor.submit(() -> buildDiscarded(computer, outerSpawn, metadata));
+      outerListed.await();
+      var innerThread = new AtomicReference<Thread>();
+      var innerTree =
+          executor.submit(
+              () -> {
+                innerThread.set(Thread.currentThread());
+                return buildDiscarded(computer, innerSpawn, metadata);
+              });
+      // Wait until the second build is done or blocks, which it only does for long if it joined the
+      // computation of the first one.
+      while (!innerTree.isDone()
+          && (innerThread.get() == null
+              || innerThread.get().getState() == Thread.State.RUNNABLE)) {
+        Thread.sleep(Duration.ofMillis(10));
+      }
+      outerContinue.countDown();
+
+      // Trees that are built later come from the persistent cache.
+      for (var tree :
+          ImmutableList.of(innerTree.get(), buildDiscarded(computer, innerSpawn, metadata))) {
+        assertMatchesRetained(
+            createMerkleTreeComputer(/* uploader= */ null), innerSpawn, metadata, tree);
+      }
+      for (var tree :
+          ImmutableList.of(outerTree.get(), buildDiscarded(computer, outerSpawn, metadata))) {
+        assertMatchesRetained(
+            createMerkleTreeComputer(/* uploader= */ null), outerSpawn, metadata, tree);
+      }
+    } finally {
+      outerContinue.countDown();
+      executor.shutdownNow();
+    }
   }
 
   @Test
