@@ -140,12 +140,12 @@ public abstract class RepositoryOptions extends OptionsBase {
           --repo_contents_cache_gc_idle_delay. A new command interrupts this. Entries that only
           commands that don't analyze, such as query, ever used go first. Entries that repos of this
           server link, and those that a running command or a program started by `bazel run` uses,
-          are kept, so the cache can stay larger. In that case, the size is checked again after each
-          command of this server, and a warning names the size if linked entries caused it. The size is the
-          total apparent size of the files in the entries, so files hard-linked into an entry, for
-          example with --experimental_repository_cache_hardlinks, count in full even though they
-          take no extra disk space. Entries of Bazel versions that use the previous layout of the
-          cache count too, except while a command uses them. With
+          are kept, so the cache can stay larger. In that case, the size is checked again after
+          each command of this server, and a warning names the size if linked entries caused it.
+          The size is the total apparent size of the files in the entries, so files hard-linked
+          into an entry, for example with --experimental_repository_cache_hardlinks, count in full
+          even though they take no extra disk space. Entries of Bazel versions that use the
+          previous layout of the cache count too, except while a command uses them. With
           --experimental_repo_contents_cache_read_only, entries with identical contents count once,
           but only after garbage collection has made them share these, which it does last. The limit
           has no effect with --batch. If set to zero, the size is not limited.
@@ -160,27 +160,32 @@ public abstract class RepositoryOptions extends OptionsBase {
       converter = ByteSizeConverter.class,
       help =
           """
-          Specifies how much disk space garbage collection of the repo contents cache keeps free.
-          Whenever a command ends and the disk that holds the cache has less free space, the least
-          recently used entries are garbage collected right away until that much is free, no matter
-          how small the cache is. Entries that only commands that don't analyze, such as query, ever
-          used go first. This doesn't wait for `--repo_contents_cache_gc_idle_delay`, but a
-          new command interrupts it. Entries that repos of this server link, and those that a
-          running command or a program started by `bazel run` uses, are kept, so less space can
-          stay free. A program keeps them until it and
-          the processes that inherited its file descriptors have exited. Programs started in another
+          Specifies how much disk space garbage collection keeps free on the disk that holds the
+          repo contents cache and on the one that holds the download cache of `--repository_cache`.
+          If a disk has less free space, the least recently used entries of its cache are garbage
+          collected right away until that much is free, no matter how small the cache is. If both
+          caches are on the same disk, downloaded files go before any repo. The free space is
+          checked before a repo is fetched, before and after each file that a fetch downloads, when
+          a repo is added to the repo contents cache, and when a command ends. Fetches that run in
+          parallel wait while space is being freed. What a fetch writes between two checks can still
+          use up the space, so leave enough for the largest files.
+
+          Entries of the repo contents cache that only commands that don't analyze, such as query,
+          ever used go first. The check at the end of a command doesn't wait for
+          `--repo_contents_cache_gc_idle_delay`, but a new command interrupts it. Entries that repos
+          of this server link, and those that a running command or a program started by `bazel run`
+          uses, are kept, so less space can stay free. A program keeps them until it and the
+          processes that inherited its file descriptors have exited. Programs started in another
           way, such as from `bazel-bin` or by a script of `--script_path`, don't keep entries.
           Servers see which entries others use only if they see each other's file locks. If they
           don't, for example because a container mounts the cache of its host through a file system
           that doesn't pass locks on, running commands can lose their entries. Entries of Bazel
           versions that use the previous layout of the cache are kept too. If other files take up
           the space, or while the file system hasn't freed the space of deleted files yet, each
-          command can delete more entries until only those are left. Bazel prints a warning if the
-          disk is smaller than this or stays too full after that. This has no effect with --batch.
-          The same limit applies to the download cache of `--repository_cache`, whose least recently
-          used files are deleted first. It is also checked whenever a command adds a repo to the
-          repo contents cache, so that one command can't fill the disk. If set to zero, the free
-          space is not checked.
+          check can delete more entries until only those are left. Bazel prints a warning if the
+          disk of the repo contents cache is smaller than this or stays too full after that. With
+          --batch, there is no check at the end of a command. If set to zero, the free space is not
+          checked.
           """)
   public abstract long getRepoContentsCacheGcMinFreeSpace();
 

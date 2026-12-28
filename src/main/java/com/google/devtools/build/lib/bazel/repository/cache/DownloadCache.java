@@ -182,19 +182,6 @@ public class DownloadCache {
    * @param maxAge the maximum time since an entry was last used, or zero for no age limit
    * @param idleDelay how long the server must be idle before the second task runs
    */
-  public void freeSpace(long minFreeSpace) throws IOException, InterruptedException {
-    Path root = path;
-    if (root == null || !root.isDirectory()) {
-      return;
-    }
-    long usable = LocalRepoContentsCache.usableSpaceOf(root.getPathFile());
-    if (usable >= minFreeSpace) {
-      return;
-    }
-    new RepositoryCacheGarbageCollector(root, /* maxSizeBytes= */ 0, Duration.ZERO)
-        .free(minFreeSpace - usable, this::ifUnused);
-  }
-
   public ImmutableList<IdleTask> createGcIdleTasks(
       long maxSizeBytes, Duration maxAge, Duration idleDelay) {
     Preconditions.checkState(isEnabled());
@@ -253,6 +240,26 @@ public class DownloadCache {
         }
       }
     };
+  }
+
+  /**
+   * Deletes the least recently used entries that aren't in use if the disk of the cache has less
+   * than {@code minFreeSpace} bytes left. While enough is free, this only reads the free space.
+   */
+  public void freeSpace(long minFreeSpace) throws IOException, InterruptedException {
+    Path root = path;
+    // Without the directory, nothing has been cached yet.
+    if (root == null
+        || !root.isDirectory()
+        || LocalRepoContentsCache.usableSpaceOf(root.getPathFile()) >= minFreeSpace) {
+      return;
+    }
+    var gc = new RepositoryCacheGarbageCollector(root, /* maxSizeBytes= */ 0, Duration.ZERO);
+    gc.deleteLeftoverTrash();
+    long missing = minFreeSpace - LocalRepoContentsCache.usableSpaceOf(root.getPathFile());
+    if (missing > 0) {
+      gc.free(missing, this::ifUnused);
+    }
   }
 
   static Path entryLockPath(Path entryDir) {

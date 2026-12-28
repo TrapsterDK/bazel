@@ -2657,6 +2657,57 @@ public final class LocalRepoContentsCacheTest {
   }
 
   @Test
+  public void freeSpaceDuringCommand_deletesEntriesBeforeAnyIsAdded() throws Exception {
+    var cachePath = newCachePath();
+    var older = addSizedRepo(cachePath, "a", 1000, 100);
+    var newer = addSizedRepo(cachePath, "b", 1000, 200);
+    var cache = newCache(cachePath);
+    cache.setUsableSpace(path -> older.exists() ? 0 : 1000);
+    cache.setMinFreeSpace(1000, minFreeSpace -> {});
+    cache.startCommand();
+
+    cache.freeSpaceDuringCommand();
+
+    assertThat(older.exists()).isFalse();
+    assertThat(newer.exists()).isTrue();
+    cache.endCommand();
+  }
+
+  @Test
+  public void freeSpaceDuringCommand_givesUpUntilTheNextCommandIfNothingIsLeft()
+      throws Exception {
+    var cachePath = newCachePath();
+    var cache = newCache(cachePath);
+    cache.setUsableSpace(path -> 0);
+    cache.setMinFreeSpace(1000, minFreeSpace -> {});
+    cache.freeSpaceDuringCommand();
+    var repo = addSizedRepo(cachePath, "a", 1000, 100);
+
+    cache.freeSpaceDuringCommand();
+    assertThat(repo.exists()).isTrue();
+
+    cache.setMinFreeSpace(1000, minFreeSpace -> {});
+    cache.freeSpaceDuringCommand();
+    assertThat(repo.exists()).isFalse();
+  }
+
+  @Test
+  public void freeSpace_checksTheCheaperCacheOnAnotherDisk() throws Exception {
+    var cachePath = newCachePath();
+    var repo = addSizedRepo(cachePath, "a", 1000, 100);
+    var cache = newCache(cachePath);
+    cache.setUsableSpace(path -> 1000);
+    var cheaperCacheRequests = new ArrayList<Long>();
+    cache.setMinFreeSpace(1000, cheaperCacheRequests::add);
+
+    cache.freeSpaceDuringCommand();
+    assertThat(cheaperCacheRequests).containsExactly(1000L);
+    cache.createFreeSpaceIdleTask(1000).run();
+    assertThat(cheaperCacheRequests).containsExactly(1000L, 1000L);
+    assertThat(repo.exists()).isTrue();
+  }
+
+  @Test
   public void freeSpace_keepsTheEntriesOfAProgramHoweverLongItRuns() throws Exception {
     var cachePath = newCachePath();
     var used = addSizedRepo(cachePath, "a", 1000, 100);

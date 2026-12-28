@@ -231,7 +231,10 @@ final class RepositoryCacheGarbageCollector {
   }
 
   /**
-   * Deletes the least recently used entries that aren't in use until they add up to {@code bytes}.
+   * Deletes the least recently used entries that aren't in use until that frees {@code bytes}.
+   *
+   * <p>Entries whose file is hard linked into a repo are deleted too, since that repo can't free
+   * the space either while the link is left. But they don't count as freed.
    */
   void free(long bytes, EntryGuard guard) throws IOException, InterruptedException {
     Path trashDir = root.getChild(DownloadCache.TRASH_PATH);
@@ -239,7 +242,6 @@ final class RepositoryCacheGarbageCollector {
     if (!trashDir.isDirectory(Symlinks.NOFOLLOW)) {
       return;
     }
-    deleteTrash(trashDir);
     List<Entry> candidates = new ArrayList<>();
     for (Entry entry : scanEntries(Long.MIN_VALUE)) {
       if (entry.complete()) {
@@ -256,24 +258,25 @@ final class RepositoryCacheGarbageCollector {
         throw new InterruptedException();
       }
       Path lockPath = DownloadCache.entryLockPath(candidate.dir());
-      boolean[] moved = {false};
+      long[] freedByEntry = {0};
       guard.ifUnused(
           candidate.dir(),
           () ->
-            withEntryLock(
-                lockPath,
-                lock -> {
-                  Entry current = scanEntry(candidate.dir(), Long.MIN_VALUE);
-                  if (current != null
-                      && current.lastUse() == candidate.lastUse()
-                      && moveToTrash(candidate.dir(), trashDir)) {
-                    moved[0] = true;
-                    deleteLockFile(lock, lockPath);
-                  }
-                }));
-      if (moved[0]) {
-        freed += candidate.size();
-      }
+              withEntryLock(
+                  lockPath,
+                  lock -> {
+                    Entry current = scanEntry(candidate.dir(), Long.MIN_VALUE);
+                    if (current == null || current.lastUse() != candidate.lastUse()) {
+                      return;
+                    }
+                    long size =
+                        current.size() - LocalRepoContentsCache.sizeNotFreed(candidate.dir());
+                    if (moveToTrash(candidate.dir(), trashDir)) {
+                      freedByEntry[0] = size;
+                      deleteLockFile(lock, lockPath);
+                    }
+                  }));
+      freed += freedByEntry[0];
     }
     deleteTrash(trashDir);
   }

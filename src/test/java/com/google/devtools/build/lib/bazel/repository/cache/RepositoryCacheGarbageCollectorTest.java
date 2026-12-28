@@ -124,6 +124,24 @@ public final class RepositoryCacheGarbageCollectorTest {
     assertThat(trashEntries()).isEmpty();
   }
 
+  @Test
+  public void free_doesNotCountFilesLinkedElsewhereAsFreed() throws Exception {
+    // Windows has no link counts.
+    assume().that(OS.getCurrent()).isNotEqualTo(OS.WINDOWS);
+    Path linked = completeEntry(100, Duration.ofDays(3));
+    linked
+        .getChild(DownloadCache.DEFAULT_CACHE_FILENAME)
+        .createHardLink(root.getChild("file_in_a_repo"));
+    Path older = completeEntry(100, Duration.ofDays(2));
+    Path newest = completeEntry(100, Duration.ofDays(1));
+
+    new RepositoryCacheGarbageCollector(root, 0, Duration.ZERO)
+        .free(100, (entry, action) -> action.run());
+
+    assertThat(older.exists()).isFalse();
+    assertThat(newest.exists()).isTrue();
+  }
+
   private Collection<Path> trashEntries() throws IOException {
     return root.getChild(DownloadCache.TRASH_PATH).getDirectoryEntries();
   }

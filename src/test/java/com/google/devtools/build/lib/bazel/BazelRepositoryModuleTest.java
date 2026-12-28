@@ -33,6 +33,8 @@ import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions
 import com.google.devtools.build.lib.authandtls.AuthAndTLSOptions;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialModule;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions;
+import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache;
+import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache.KeyType;
 import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache;
 import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache.CandidateRepo;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
@@ -239,6 +241,32 @@ public final class BazelRepositoryModuleTest {
     assertThat(freeSpaceTasks).hasSize(1);
     freeSpaceTasks.get(0).run();
     assertThat(entry.contentsDir().exists()).isFalse();
+  }
+
+  @Test
+  public void disabledRepoContentsCache_downloadCacheStillFreesSpace() throws Exception {
+    Path downloads = createDirectory(cachePath.replaceName("repository_cache"));
+    Path entry =
+        createDirectory(
+            KeyType.SHA256
+                .getCachePath(downloads.getChild("content_addressable"))
+                .getChild(ENTRY_HASH));
+    FileSystemUtils.writeContentAsLatin1(
+        entry.getChild(DownloadCache.DEFAULT_CACHE_FILENAME), "data");
+    var env =
+        initCommand(
+            BuildCommand.class,
+            "--repo_contents_cache=",
+            "--repository_cache=" + downloads,
+            "--repo_contents_cache_gc_min_free_space=" + Long.MAX_VALUE);
+
+    module.beforeCommand(env);
+    module.afterCommand();
+    for (IdleTask task : env.getIdleTasks()) {
+      task.run();
+    }
+
+    assertThat(entry.exists()).isFalse();
   }
 
   @Test
