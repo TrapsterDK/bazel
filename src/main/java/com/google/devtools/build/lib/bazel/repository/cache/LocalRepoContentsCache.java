@@ -1216,7 +1216,7 @@ public final class LocalRepoContentsCache {
             fetchedRepoMarkerFile,
             predeclaredInputHash,
             eventHandler,
-            Transfer.MOVE);
+            /* pathsToLink= */ null);
     // Set up a symlink at the original fetched repo dir path.
     fetchedRepoDir.deleteTree();
     FileSystemUtils.ensureSymbolicLink(fetchedRepoDir, newEntry.contentsDir());
@@ -1229,25 +1229,28 @@ public final class LocalRepoContentsCache {
    * Adds a repo to the contents cache while leaving it in place, so that tools that read it aren't
    * disturbed. The files of the new entry are hard links to those of the repo, or copies if the
    * cache is on another file system.
+   *
+   * @param paths what belongs to the repo, relative to its directory and with parents before
+   *     children. Anything else in the directory is left out.
    */
   public void linkIntoCache(
-      Path repoDir, Path repoMarkerFile, String predeclaredInputHash, EventHandler eventHandler)
+      Path repoDir,
+      ImmutableList<PathFragment> paths,
+      Path repoMarkerFile,
+      String predeclaredInputHash,
+      EventHandler eventHandler)
       throws IOException, InterruptedException {
-    addEntry(repoDir, repoMarkerFile, predeclaredInputHash, eventHandler, Transfer.LINK);
+    addEntry(repoDir, repoMarkerFile, predeclaredInputHash, eventHandler, paths);
     freeSpaceDuringCommand();
   }
 
-  private enum Transfer {
-    MOVE,
-    LINK
-  }
-
+  /** Moves the repo into the new entry if {@code pathsToLink} is null, or else links these. */
   private CandidateRepo addEntry(
       Path fetchedRepoDir,
       Path fetchedRepoMarkerFile,
       String predeclaredInputHash,
       EventHandler eventHandler,
-      Transfer transfer)
+      @Nullable ImmutableList<PathFragment> pathsToLink)
       throws IOException, InterruptedException {
     Preconditions.checkState(root != null);
 
@@ -1258,9 +1261,10 @@ public final class LocalRepoContentsCache {
     var newEntry = new CandidateRepo(cacheRecordedInputsFile, cacheRepoDir);
     // Measure the repo before changing anything, since this can be interrupted. Without a limit on
     // the cache size or the free disk space, garbage collection doesn't need the size, and measures
-    // the entry if a later command sets one.
+    // the entry if a later command sets one. The directory of a repo to link may contain files that
+    // don't become part of the entry.
     long size = -1;
-    if (measureNewEntries) {
+    if (measureNewEntries && pathsToLink == null) {
       try {
         size = treeSize(fetchedRepoDir);
       } catch (IOException e) {
@@ -1281,7 +1285,7 @@ public final class LocalRepoContentsCache {
     // Move the fetched marker file to a temp location, so that if following operations fail, both
     // the fetched repo and the cache locations are considered out-of-date.
     Path temporaryMarker = stagedFile(cacheRecordedInputsFile);
-    if (transfer == Transfer.MOVE) {
+    if (pathsToLink == null) {
       FileSystemUtils.moveFile(fetchedRepoMarkerFile, temporaryMarker);
     } else {
       FileSystemUtils.copyFile(fetchedRepoMarkerFile, temporaryMarker);
@@ -1289,9 +1293,9 @@ public final class LocalRepoContentsCache {
     cachesToLimit.add(root);
     try {
       // Now perform the move, and afterwards, restore the marker file.
-      if (transfer == Transfer.LINK) {
+      if (pathsToLink != null) {
         cacheRepoDir.createDirectory();
-        linkOrCopyTreesBelow(fetchedRepoDir, cacheRepoDir);
+        linkOrCopy(fetchedRepoDir, cacheRepoDir, pathsToLink);
       } else {
         try {
           fetchedRepoDir.renameTo(cacheRepoDir);
@@ -1341,24 +1345,22 @@ public final class LocalRepoContentsCache {
     return newEntry;
   }
 
-  private static void linkOrCopyTreesBelow(Path from, Path to) throws IOException {
-    for (Dirent dirent : from.readdir(Symlinks.NOFOLLOW)) {
-      Path fromChild = from.getChild(dirent.getName());
-      Path toChild = to.getChild(dirent.getName());
-      switch (dirent.getType()) {
-        case FILE -> {
-          try {
-            fromChild.createHardLink(toChild);
-          } catch (IOException e) {
-            FileSystemUtils.copyFile(fromChild, toChild);
-          }
+  private static void linkOrCopy(Path fromDir, Path toDir, ImmutableList<PathFragment> paths)
+      throws IOException {
+    for (PathFragment path : paths) {
+      Path from = fromDir.getRelative(path);
+      Path to = toDir.getRelative(path);
+      FileStatus status = from.stat(Symlinks.NOFOLLOW);
+      if (status.isDirectory()) {
+        to.createDirectory();
+      } else if (status.isSymbolicLink()) {
+        to.createSymbolicLink(from.readSymbolicLink());
+      } else {
+        try {
+          from.createHardLink(to);
+        } catch (IOException e) {
+          FileSystemUtils.copyFile(from, to);
         }
-        case SYMLINK -> toChild.createSymbolicLink(fromChild.readSymbolicLink());
-        case DIRECTORY -> {
-          toChild.createDirectory();
-          linkOrCopyTreesBelow(fromChild, toChild);
-        }
-        case UNKNOWN -> throw new IOException("Don't know how to copy " + fromChild);
       }
     }
   }

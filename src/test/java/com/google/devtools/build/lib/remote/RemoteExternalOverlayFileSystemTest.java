@@ -1595,6 +1595,135 @@ public final class RemoteExternalOverlayFileSystemTest {
     return reader.read(digests, tree, PathFragment.create(path), ignored -> {}, ignored -> {});
   }
 
+  /** Injects a repo with the file {@code dir/data} and the symlink {@code link} to it. */
+  private RemoteExternalOverlayFileSystem newOverlayWithDataFile(InMemoryFileSystem nativeFs)
+      throws Exception {
+    var digestUtil = new DigestUtil(SyscallCache.NO_CACHE, DigestHashFunction.SHA256);
+    var overlay = new RemoteExternalOverlayFileSystem(EXTERNAL_ROOT, nativeFs);
+    var prefetcher = mock(AbstractActionInputPrefetcher.class);
+    when(prefetcher.prefetchFilesInterruptibly(isNull(), any(), any(), any(), any()))
+        .thenReturn(immediateVoidFuture());
+    when(prefetcher.openRepoFileIfAvailable(any(), any())).thenCallRealMethod();
+    overlay.beforeCommand(
+        new InMemoryCombinedCache(digestUtil),
+        prefetcher,
+        new Reporter(),
+        "build-request",
+        "command",
+        () -> mock(MemoizingEvaluator.class),
+        Duration.ofMinutes(1));
+    var dir =
+        Directory.newBuilder()
+            .addFiles(
+                FileNode.newBuilder()
+                    .setName("data")
+                    .setDigest(digestUtil.compute("contents".getBytes(UTF_8))))
+            .build();
+    var tree =
+        Tree.newBuilder()
+            .setRoot(
+                Directory.newBuilder()
+                    .addDirectories(
+                        DirectoryNode.newBuilder()
+                            .setName("dir")
+                            .setDigest(digestUtil.compute(dir)))
+                    .addSymlinks(SymlinkNode.newBuilder().setName("link").setTarget("dir/data")))
+            .addChildren(dir)
+            .build();
+    assertThat(overlay.injectRemoteRepo(REPO, digestUtil.compute(tree), tree, "marker", env))
+        .isTrue();
+    return overlay;
+  }
+
+  private static void writeDataFile(InMemoryFileSystem nativeFs, String contents)
+      throws Exception {
+    var file = nativeFs.getPath(REPO_DIR.getRelative("dir/data"));
+    file.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContent(file, UTF_8, contents);
+    file.setExecutable(false);
+  }
+
+  @Test
+  public void getPathsIfFilesOnDisk_leavesOutFilesAddedToTheRepo() throws Exception {
+    var nativeFs = new InMemoryFileSystem(DigestHashFunction.SHA256);
+    var overlay = newOverlayWithDataFile(nativeFs);
+    try {
+      writeDataFile(nativeFs, "contents");
+      var pycache = nativeFs.getPath(REPO_DIR.getRelative("dir/__pycache__"));
+      pycache.createDirectory();
+      FileSystemUtils.writeContent(pycache.getChild("data.pyc"), UTF_8, "added");
+
+      // The symlink isn't on disk yet, but creating it needs no download.
+      assertThat(overlay.getPathsIfFilesOnDisk(REPO.getName()))
+          .containsExactly(
+              PathFragment.create("dir"),
+              PathFragment.create("dir/data"),
+              PathFragment.create("link"));
+    } finally {
+      overlay.afterCommand();
+    }
+  }
+
+  @Test
+  public void getPathsIfFilesOnDisk_fileMissing_returnsNull() throws Exception {
+    var nativeFs = new InMemoryFileSystem(DigestHashFunction.SHA256);
+    var overlay = newOverlayWithDataFile(nativeFs);
+    try {
+      nativeFs.getPath(REPO_DIR.getChild("dir")).createDirectoryAndParents();
+
+      assertThat(overlay.getPathsIfFilesOnDisk(REPO.getName())).isNull();
+    } finally {
+      overlay.afterCommand();
+    }
+  }
+
+  @Test
+  public void getPathsIfFilesOnDisk_changedOnDisk_returnsNull() throws Exception {
+    var nativeFs = new InMemoryFileSystem(DigestHashFunction.SHA256);
+    var overlay = newOverlayWithDataFile(nativeFs);
+    try {
+      // Same size.
+      writeDataFile(nativeFs, "CONTENTS");
+      assertThat(overlay.getPathsIfFilesOnDisk(REPO.getName())).isNull();
+
+      writeDataFile(nativeFs, "contents");
+      assertThat(overlay.getPathsIfFilesOnDisk(REPO.getName())).isNotNull();
+
+      var link = nativeFs.getPath(REPO_DIR.getChild("link"));
+      link.createSymbolicLink(PathFragment.create("elsewhere"));
+      assertThat(overlay.getPathsIfFilesOnDisk(REPO.getName())).isNull();
+      link.delete();
+
+      if (OS.getCurrent() != OS.WINDOWS) {
+        nativeFs.getPath(REPO_DIR.getRelative("dir/data")).setExecutable(true);
+        assertThat(overlay.getPathsIfFilesOnDisk(REPO.getName())).isNull();
+      }
+    } finally {
+      overlay.afterCommand();
+    }
+  }
+
+  @Test
+  public void getPathsIfFilesOnDisk_deletedAfterMaterialization_returnsNull() throws Exception {
+    var nativeFs = new InMemoryFileSystem(DigestHashFunction.SHA256);
+    var overlay = newOverlayWithDataFile(nativeFs);
+    try {
+      writeDataFile(nativeFs, "contents");
+      overlay.ensureMaterialized(REPO, /* requester= */ null);
+
+      // The mocked prefetcher didn't create the symlink, as if an action had deleted it. The repo
+      // isn't materialized again, so its entry would be incomplete.
+      assertThat(overlay.getPathsIfFilesOnDisk(REPO.getName())).isNull();
+
+      nativeFs
+          .getPath(REPO_DIR.getChild("link"))
+          .createSymbolicLink(PathFragment.create("dir/data"));
+      assertThat(overlay.getPathsIfFilesOnDisk(REPO.getName())).hasSize(3);
+    } finally {
+      overlay.afterCommand();
+    }
+  }
+
   private static RemoteExternalOverlayFileSystem newOverlay(DigestUtil digestUtil)
       throws Exception {
     return newOverlay(digestUtil, new InMemoryFileSystem(DigestHashFunction.SHA256));

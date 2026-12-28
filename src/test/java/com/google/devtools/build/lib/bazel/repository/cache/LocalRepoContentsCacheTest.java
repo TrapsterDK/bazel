@@ -2872,6 +2872,35 @@ public final class LocalRepoContentsCacheTest {
   }
 
   @Test
+  public void linkIntoCache_linksOnlyTheGivenPaths() throws Exception {
+    Path outputBase = newCachePath();
+    Path repoDir = addFetchedRepo(outputBase);
+    repoDir.getChild("link").createSymbolicLink(PathFragment.create("sub/data"));
+    // Written by an action that isn't sandboxed.
+    repoDir.getChild("__pycache__").createDirectory();
+    FileSystemUtils.writeContentAsLatin1(repoDir.getRelative("sub/added"), "added");
+    var cache = newCache(outputBase.getChild("cache"));
+
+    cache.linkIntoCache(
+        repoDir,
+        ImmutableList.of(
+            PathFragment.create("link"),
+            PathFragment.create("sub"),
+            PathFragment.create("sub/data")),
+        outputBase.getRelative("external/@repo.marker"),
+        hash('a'),
+        new StoredEventHandler());
+
+    Path entry = cache.getCandidateRepos(hash('a')).get(0).contentsDir();
+    assertThat(entry.getDirectoryEntries())
+        .containsExactly(entry.getChild("link"), entry.getChild("sub"));
+    assertThat(entry.getChild("sub").getDirectoryEntries())
+        .containsExactly(entry.getRelative("sub/data"));
+    assertThat(FileSystemUtils.readContent(entry.getChild("link"), ISO_8859_1)).isEqualTo("data");
+    assertThat(repoDir.getRelative("sub/added").exists()).isTrue();
+  }
+
+  @Test
   public void freeSpace_skipsAHashDirectoryItCannotRead() throws Exception {
     var cachePath = TestUtils.createUniqueTmpDir(fileSystemWithUnreadableHash("unreadable"));
     var unreadable = addSizedRepo(cachePath, "unreadable", 1000, 100);

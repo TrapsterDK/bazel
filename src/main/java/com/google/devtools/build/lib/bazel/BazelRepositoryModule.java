@@ -917,7 +917,8 @@ public class BazelRepositoryModule extends BlazeModule {
 
   /**
    * Adds the repos that the remote repo contents cache injected, and whose files the command read
-   * from disk, to the local repo contents cache, so that other output bases share them.
+   * from disk, to the local repo contents cache, so that other output bases share them. This
+   * downloads nothing: a repo with files that aren't on disk stays recorded for a later command.
    *
    * <p>This runs when the command precompletes rather than in {@link #afterCommand}, as the remote
    * module's afterCommand, which runs first, ends the materializations of the command.
@@ -941,7 +942,7 @@ public class BazelRepositoryModule extends BlazeModule {
       if (Thread.currentThread().isInterrupted() || !repoContentsCache.isEnabled()) {
         return;
       }
-      // Each repo downloads on its own thread, as the repos that analysis fetches do.
+      // Verifying the files of a large repo takes a while.
       try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
         for (var repoAndHash : repoContentsCache.getRemoteHits().entrySet()) {
           executor.execute(
@@ -962,12 +963,19 @@ public class BazelRepositoryModule extends BlazeModule {
         if (!overlay.hasFilesOnDisk(repo.getName())) {
           return;
         }
+        // Actions that aren't sandboxed may have added, changed or deleted files in the repo, which
+        // must not reach other output bases.
+        var paths = overlay.getPathsIfFilesOnDisk(repo.getName());
+        if (paths == null) {
+          return;
+        }
         overlay.ensureMaterialized(repo, "the repo contents cache");
         Path markerFile = externalDirectory.getChild(repo.getMarkerFileName());
         // Missing if the repo has been fetched again meanwhile.
         if (markerFile.exists()) {
           repoContentsCache.linkIntoCache(
               externalDirectory.getChild(repo.getName()),
+              paths,
               markerFile,
               predeclaredInputHash,
               reporter);

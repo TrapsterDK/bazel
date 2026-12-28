@@ -48,6 +48,7 @@ import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.DetailedIOException;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Dirent;
@@ -507,6 +508,83 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
       }
     }
     return false;
+  }
+
+  /**
+   * Returns the paths of everything in the given repo that was injected from the remote cache,
+   * relative to its directory and with parents before children, if {@link #ensureMaterialized}
+   * doesn't need to download any of it. Returns null if a file isn't on the native file system, if
+   * anything there differs from what was injected, e.g. because an unsandboxed action changed it,
+   * or if the injected contents are no longer in memory to compare with.
+   *
+   * <p>Files that are only on the native file system aren't part of the result.
+   */
+  @Nullable
+  public ImmutableList<PathFragment> getPathsIfFilesOnDisk(String repoName) throws IOException {
+    var repoDir = externalDirectory.getChild(repoName);
+    if (!externalFs.isDirectory(repoDir, /* followSymlinks= */ false)
+        || !nativeFs.isDirectory(repoDir, /* followSymlinks= */ false)) {
+      return null;
+    }
+    var paths = ImmutableList.<PathFragment>builder();
+    var files = new ArrayList<PathFragment>();
+    if (!collectPathsOnDisk(repoDir, materializedRepos.contains(repoName), paths, files)) {
+      return null;
+    }
+    // Reading files can be slow, so only do this once none of them is known to be missing.
+    for (var file : files) {
+      try (var in =
+          inputPrefetcher.openRepoFileIfAvailable(
+              nativeFs.getPath(file), externalFs.getMetadata(file))) {
+        if (in == null) {
+          return null;
+        }
+      }
+    }
+    return paths.build();
+  }
+
+  /** Returns false if a path below the given directory is missing or known to differ. */
+  private boolean collectPathsOnDisk(
+      PathFragment dir,
+      boolean materialized,
+      ImmutableList.Builder<PathFragment> paths,
+      List<PathFragment> files)
+      throws IOException {
+    for (var dirent : externalFs.readdir(dir, /* followSymlinks= */ false)) {
+      var child = dir.getChild(dirent.getName());
+      paths.add(child.subFragment(externalDirectorySegmentCount + 1));
+      var injected = externalFs.stat(child, /* followSymlinks= */ false);
+      var onDisk = nativeFs.statIfFound(child, /* followSymlinks= */ false);
+      if (onDisk == null) {
+        // Materializing the repo creates everything else without a download, but only does so once.
+        if (materialized || (injected.isFile() && injected.getSize() > 0)) {
+          return false;
+        }
+      } else if (injected.isSymbolicLink()) {
+        if (!onDisk.isSymbolicLink()
+            || !nativeFs.readSymbolicLink(child).equals(externalFs.readSymbolicLink(child))) {
+          return false;
+        }
+      } else if (injected.isDirectory()) {
+        if (!onDisk.isDirectory()) {
+          return false;
+        }
+      } else {
+        if (!onDisk.isFile()
+            || onDisk.getSize() != injected.getSize()
+            // All files are executable on Windows.
+            || (OS.getCurrent() != OS.WINDOWS
+                && nativeFs.isExecutable(child) != externalFs.isExecutable(child))) {
+          return false;
+        }
+        files.add(child);
+      }
+      if (injected.isDirectory() && !collectPathsOnDisk(child, materialized, paths, files)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
