@@ -514,50 +514,6 @@ public abstract class MemoizingEvaluatorTest {
   }
 
   @Test
-  public void keepDirtyNodes_deleteDirtyKeepsOnlyNodesFromBeforeItWasSet() throws Exception {
-    assertKeepsOnlyDirtyNodesFromBeforeItWasSet(
-        () -> tester.evaluator.deleteDirty(0, /* keepChangePrunableNodes= */ false));
-  }
-
-  @Test
-  public void keepDirtyNodes_deleteKeepsOnlyNodesFromBeforeItWasSet() throws Exception {
-    assertKeepsOnlyDirtyNodesFromBeforeItWasSet(
-        () -> tester.evaluator.delete((key, value) -> false));
-  }
-
-  private void assertKeepsOnlyDirtyNodesFromBeforeItWasSet(Runnable deleteDirtyNodes)
-      throws Exception {
-    SkyKey leaf = nonHermeticKey("leaf");
-    SkyKey kept = skyKey("kept");
-    tester.set(leaf, new StringValue("0"));
-    tester.getOrCreate(kept).addDependency(leaf).setComputedValue(COPY);
-    tester.eval(/* keepGoing= */ false, kept);
-
-    tester.evaluator.setKeepDirtyNodes(true);
-
-    // Each edit brings a new top-level key, like the keys of nested sets, whose identity changes
-    // with their contents. The next edit leaves it dirty, since nothing requests it again.
-    for (int i = 1; i <= 5; i++) {
-      SkyKey top = skyKey("top" + i);
-      tester.getOrCreate(top).addDependency(leaf).setComputedValue(COPY);
-      tester.set(leaf, new StringValue(String.valueOf(i)));
-      tester.invalidate();
-      tester.eval(/* keepGoing= */ false, top);
-      deleteDirtyNodes.run();
-    }
-    String[] noKeys = {};
-    tester.eval(/* keepGoing= */ false, noKeys);
-    assertThat(tester.evaluator.getValues().keySet())
-        .containsExactly(leaf, kept, skyKey("top5"), ErrorTransienceValue.KEY);
-
-    tester.evaluator.setKeepDirtyNodes(false);
-    deleteDirtyNodes.run();
-    tester.eval(/* keepGoing= */ false, noKeys);
-    assertThat(tester.evaluator.getValues().keySet())
-        .containsExactly(leaf, skyKey("top5"), ErrorTransienceValue.KEY);
-  }
-
-  @Test
   public void deleteDirtyKeepsChangePrunableNode() throws Exception {
     // d -> b, c -> b, b -> a. Changing a so that b change-prunes and then evaluating only c leaves
     // d

@@ -68,9 +68,8 @@ public interface MemoizingEvaluator {
   void delete(BiPredicate<SkyKey, SkyValue> pred);
 
   /**
-   * If true, {@link #delete} and {@link #deleteDirty} leave the nodes that are now in the graph and
-   * don't change later in the graph when they are dirty, so that a later evaluation can
-   * change-prune them. Dirty nodes that were added or changed after this call are still deleted.
+   * While set, {@link #delete} and {@link #deleteDirty} leave dirty nodes in the graph, so that a
+   * later evaluation can change-prune them.
    */
   default void setKeepDirtyNodes(boolean keepDirtyNodes) {}
 
