@@ -76,7 +76,10 @@ import com.google.devtools.build.lib.exec.util.FakeOwner;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxInputs;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
 import com.google.devtools.build.lib.sandbox.SynchronousTreeDeleter;
+import com.google.devtools.build.lib.shell.JavaSubprocessFactory;
 import com.google.devtools.build.lib.shell.Subprocess;
+import com.google.devtools.build.lib.shell.SubprocessBuilder;
+import com.google.devtools.build.lib.shell.SubprocessFactory;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
@@ -170,6 +173,34 @@ public class WorkerSpawnRunnerTest {
     verify(resourceHandle).close();
     verify(resourceHandle, times(0)).invalidateAndClose(any());
     verify(context).lockOutputFiles(eq(0), eq("out"), ArgumentMatchers.isNull());
+  }
+
+  @Test
+  public void testExecInWorker_waitsForStartInProgressBeforeSendingRequest() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    WorkerKey key = createWorkerKey(fs, "mnem", false);
+    when(worker.getResponse(0)).thenReturn(WorkResponse.getDefaultInstance());
+    SubprocessFactory subprocessFactory = mock(SubprocessFactory.class);
+
+    SubprocessBuilder.setDefaultSubprocessFactory(subprocessFactory);
+    try {
+      runner.execInWorker(
+          spawn,
+          key,
+          context,
+          new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+          SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
+          ImmutableList.of(),
+          inputFileCache,
+          spawnMetrics);
+    } finally {
+      SubprocessBuilder.setDefaultSubprocessFactory(JavaSubprocessFactory.INSTANCE);
+    }
+
+    InOrder inOrder = inOrder(worker, subprocessFactory);
+    inOrder.verify(worker).prepareExecution(any(), any(), any(), any());
+    inOrder.verify(subprocessFactory).awaitStartInProgress();
+    inOrder.verify(worker).putRequest(any());
   }
 
   private WorkResponse execInWorker(WorkerSpawnRunner runner, WorkerKey key) throws Exception {

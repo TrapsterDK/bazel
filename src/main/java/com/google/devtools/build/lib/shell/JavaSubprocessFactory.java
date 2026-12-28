@@ -37,6 +37,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import javax.annotation.Nullable;
 
 /** A subprocess factory that uses {@link java.lang.ProcessBuilder}. */
 public class JavaSubprocessFactory implements SubprocessFactory {
@@ -166,6 +167,10 @@ public class JavaSubprocessFactory implements SubprocessFactory {
   //
   // As a workaround, we fork from a single thread.
   //
+  // This only protects processes that are started here, as their fork waits until the earlier child
+  // has executed its program and thereby closed its copies. Before asking a process that already
+  // runs to execute the file, call awaitStartInProgress.
+  //
   // Most other Unixes also return ETXTBSY when executing a file that is open for writing, but macOS
   // doesn't.
   private static final ExecutorService FORK_EXECUTOR =
@@ -176,6 +181,11 @@ public class JavaSubprocessFactory implements SubprocessFactory {
         // Windows uses WindowsSubprocessFactory instead.
         case WINDOWS -> null;
       };
+
+  // Null if starts can be concurrent, which is only the case where ETXTBSY isn't a problem.
+  @Nullable
+  private static final StartInProgress START_IN_PROGRESS =
+      OS.getCurrent() == OS.DARWIN ? null : new StartInProgress();
 
   public static final JavaSubprocessFactory INSTANCE = new JavaSubprocessFactory();
 
@@ -217,7 +227,9 @@ public class JavaSubprocessFactory implements SubprocessFactory {
     Future<Process> future =
         FORK_EXECUTOR.submit(() -> {
           started.countDown();
-          return builder.start();
+          return START_IN_PROGRESS != null
+              ? START_IN_PROGRESS.run(builder::start)
+              : builder.start();
         });
     try (var _ = Profiler.instance().profile("wait for subprocess fork thread")) {
       Uninterruptibles.awaitUninterruptibly(started);
@@ -228,6 +240,13 @@ public class JavaSubprocessFactory implements SubprocessFactory {
       Throwables.throwIfInstanceOf(e.getCause(), IOException.class);
       Throwables.throwIfUnchecked(e.getCause());
       throw new IllegalStateException("Unexpected error starting subprocess", e.getCause());
+    }
+  }
+
+  @Override
+  public void awaitStartInProgress() throws InterruptedException {
+    if (START_IN_PROGRESS != null) {
+      START_IN_PROGRESS.await();
     }
   }
 

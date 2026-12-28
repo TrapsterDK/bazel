@@ -724,6 +724,7 @@ Not filed yet:
 - Shut down the channel to a remote cache or executor when a command ends before the server has sent
   its capabilities, and when they can't be fetched. Until then, each such command left a channel
   behind, and gRPC logged "Previous channel ... was garbage collected without being shut down".
+  Filed as #34073, PR #34074.
 - Lease the entries that repos still link in the repo contents cache of an earlier
   `--repo_contents_cache`, also if the cache is disabled now, so that another server's garbage
   collection keeps them while a command uses them. An entry in a cache that can't be locked, such as
@@ -736,6 +737,14 @@ Not filed yet:
   interrupt didn't end the build. This may be the cause of a CI build that hung for an hour with
   48 actions scheduled and none running, but that build left no thread dump. Filed as #34077, PR
   #34078.
+- Avoid "Text file busy" errors (ETXTBSY) when a file that Bazel has just written is executed while
+  Bazel starts another process. A worker request waits for a process start that may still hold the
+  file open (#34067, PR #34068), `ps` for the worker metrics starts through the same factory as all
+  other processes (#34069, PR #34070), and a download completes only after its file has been closed
+  (#34071, PR #34072).
+- Match the alternatives in regex options such as `--remote_download_regex` without the regex engine.
+  Each output is matched against that flag, which took 2.3% to 2.6% of the server's CPU time in a
+  build with 22,973 remote cache hits. Now it takes 0.09%. Filed as #34080, PR #34081.
 
 Kept until the base has the upstream fix, which needs master code that the base lacks:
 
