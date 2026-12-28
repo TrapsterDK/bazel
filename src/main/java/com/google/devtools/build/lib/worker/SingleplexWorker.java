@@ -289,7 +289,7 @@ class SingleplexWorker extends Worker {
     }
     if (process != null) {
       wasDestroyed = true;
-      process.destroyAndWait();
+      process.destroyAndWait(TERMINATION_GRACE_PERIOD);
     }
     if (workerProtocol != null) {
       // Closing a stream can block while another thread reads from it. So leave that to the reader
