@@ -704,8 +704,6 @@ Not filed yet:
   Non-ASCII names were encoded twice.
 - Delete the file for a git patch entry that deletes it without a hunk (an empty file, or
   `git diff --irreversible-delete`), and fail for a binary entry. Both were skipped without an error.
-- On Windows, enable `--windows_enable_symlinks` if the flag isn't set and the client can create a
-  file symlink.
 - Keep the repo contents cache entries of a `bazel run` command until its program has exited. The
   client takes over the lock of the command's lease and the program inherits it, so garbage
   collection no longer has to guess from the last use of an entry how long a program needs it. A

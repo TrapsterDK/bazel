@@ -1406,22 +1406,6 @@ bool UnlimitResources() {
   return true;  // Nothing to do so assume success.
 }
 
-bool CanCreateFileSymlinks() {
-  wchar_t temp[MAX_PATH + 1];
-  DWORD length = ::GetTempPathW(MAX_PATH + 1, temp);
-  if (length == 0 || length > MAX_PATH) {
-    return false;
-  }
-  std::wstring link = std::wstring(temp) + L"bazel-symlink-probe-" +
-                      std::to_wstring(::GetCurrentProcessId());
-  if (!::CreateSymbolicLinkW(link.c_str(), L"bazel-symlink-probe-target",
-                             SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
-    return false;
-  }
-  ::DeleteFileW(link.c_str());
-  return true;
-}
-
 bool UnlimitCoredumps() {
   return true;  // Nothing to do so assume success.
 }
