@@ -243,6 +243,7 @@ One commit per PR, its head adapted to the base where needed.
   disk cache keys. The digest of a source directory is the one that upstream computes. Up to dx14 the
   fork changed it instead, which missed one change that upstream notices: a symlink inside the
   directory that is pointed at another directory with the same contents and an empty directory in it.
+  The fork's test for a crafted file with the bytes of a `DirectoryFileStateValue` went with it.
 - Write the source directories of repos kept in memory to disk once per command instead of once per
   local action (#32153, fixes #32416). Ported without its symlink part, which the fork's own check
   in `plantSymlink` covers. The fork's follow-up commit makes the write hold the materialization
@@ -706,8 +707,10 @@ Not filed yet:
   too. The check also runs when a command adds a repo to the repo contents cache, and deletes the
   least recently used files of `--repository_cache` before any repo. Fetching a large repo could fill
   a disk within one command. Goes on top of the patch for #33899.
-- Write labels, target patterns, packages and primary outputs to the build event protocol as Unicode.
-  Non-ASCII names were encoded twice.
+- Write strings to the build event protocol as Unicode: labels (also of alias targets, aspects and
+  test suites), target patterns, packages, tags, output groups, primary outputs, output URIs and
+  command lines. Non-ASCII names were encoded twice. The open #32111 covers the same fields; drop
+  this patch when the base has it, or strings are converted twice.
 - Keep the repo contents cache entries of a `bazel run` command until its program has exited. The
   client takes over the lock of the command's lease and the program inherits it, so garbage
   collection no longer has to guess from the last use of an entry how long a program needs it. A
