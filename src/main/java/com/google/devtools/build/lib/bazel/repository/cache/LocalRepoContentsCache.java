@@ -3327,7 +3327,7 @@ public final class LocalRepoContentsCache {
     long size;
     try {
       size = getSize(contents);
-      long keptSize = sizeKeptByHardLinks(contentsDirOf(contents));
+      long keptSize = sizeNotFreed(contentsDirOf(contents));
       if (keptSize > 0) {
         size -= keptSize;
         if (size <= 0) {
@@ -3704,10 +3704,11 @@ public final class LocalRepoContentsCache {
 
   /**
    * Returns how much of the {@link #treeSize} of {@code dir} deleting it doesn't free, because
-   * files also have hard links outside of it or are counted once for each link in it. Returns 0
-   * where link counts are unavailable, as on Windows.
+   * files also have hard links outside of it or are counted once for each link in it. Symlinks,
+   * which are too small to matter, count as well, so that they don't make contents look worth
+   * deleting. Returns 0 where link counts are unavailable, as on Windows.
    */
-  private static long sizeKeptByHardLinks(Path dir) throws InterruptedException, IOException {
+  private static long sizeNotFreed(Path dir) throws InterruptedException, IOException {
     long size = 0;
     var linksSeen = new HashMap<Object, Integer>();
     var pending = new ArrayDeque<Path>();
@@ -3721,6 +3722,8 @@ public final class LocalRepoContentsCache {
         Path child = current.getChild(dirent.getName());
         if (dirent.getType() == Dirent.Type.DIRECTORY) {
           pending.add(child);
+        } else if (dirent.getType() == Dirent.Type.SYMLINK) {
+          size += child.stat(Symlinks.NOFOLLOW).getSize();
         } else if (dirent.getType() == Dirent.Type.FILE) {
           Map<String, Object> attributes;
           try {

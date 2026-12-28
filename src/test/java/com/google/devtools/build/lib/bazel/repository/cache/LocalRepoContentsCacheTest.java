@@ -2884,6 +2884,7 @@ public final class LocalRepoContentsCacheTest {
     var outputBase = cachePath.getParentDirectory().getChild(cachePath.getBaseName() + "_repos");
     outputBase.createDirectory();
     linked.getChild("data").createHardLink(outputBase.getChild("a"));
+    linked.getChild("symlink").createSymbolicLink(PathFragment.create("data"));
     partlyLinked.getChild("data").createHardLink(outputBase.getChild("b"));
     // Links within an entry go away with it.
     oldest.getChild("data").createHardLink(oldest.getChild("data2"));
