@@ -1678,6 +1678,18 @@ public final class RemoteExternalOverlayFileSystemTest {
   }
 
   @Test
+  public void getPathsIfFilesOnDisk_commandWithoutRemoteCache_returnsNull() throws Exception {
+    var nativeFs = new InMemoryFileSystem(DigestHashFunction.SHA256);
+    var overlay = newOverlayWithDataFile(nativeFs);
+    writeDataFile(nativeFs, "contents");
+
+    // Commands such as shutdown don't call beforeCommand.
+    overlay.afterCommand();
+
+    assertThat(overlay.getPathsIfFilesOnDisk(REPO.getName())).isNull();
+  }
+
+  @Test
   public void getPathsIfFilesOnDisk_changedOnDisk_returnsNull() throws Exception {
     var nativeFs = new InMemoryFileSystem(DigestHashFunction.SHA256);
     var overlay = newOverlayWithDataFile(nativeFs);

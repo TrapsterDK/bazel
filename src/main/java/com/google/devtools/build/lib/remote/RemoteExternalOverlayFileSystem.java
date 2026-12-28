@@ -515,14 +515,16 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
    * relative to its directory and with parents before children, if {@link #ensureMaterialized}
    * doesn't need to download any of it. Returns null if a file isn't on the native file system, if
    * anything there differs from what was injected, e.g. because an unsandboxed action changed it,
-   * or if the injected contents are no longer in memory to compare with.
+   * or if the injected contents are no longer in memory to compare with. Also returns null during
+   * commands that don't use the remote cache, such as shutdown.
    *
    * <p>Files that are only on the native file system aren't part of the result.
    */
   @Nullable
   public ImmutableList<PathFragment> getPathsIfFilesOnDisk(String repoName) throws IOException {
     var repoDir = externalDirectory.getChild(repoName);
-    if (!externalFs.isDirectory(repoDir, /* followSymlinks= */ false)
+    if (inputPrefetcher == null
+        || !externalFs.isDirectory(repoDir, /* followSymlinks= */ false)
         || !nativeFs.isDirectory(repoDir, /* followSymlinks= */ false)) {
       return null;
     }
