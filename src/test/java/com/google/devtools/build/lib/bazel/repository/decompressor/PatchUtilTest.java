@@ -1393,4 +1393,31 @@ public final class PatchUtilTest {
 
     assertThat(expected).hasMessageThat().contains("binary change to a/blob b/blob");
   }
+
+  @Test
+  public void testBinaryChangeOfAnotherFileIsSkippedForASingleFile()
+      throws IOException, PatchFailedException {
+    scratch.file("/root/blob", "line");
+    Path text = scratch.file("/root/text", "old");
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git a/blob b/blob",
+            "index 92bfae2..d800886 100644",
+            "GIT binary patch",
+            "literal 3",
+            "KcmZQzWMT#Y01f~L",
+            "",
+            "diff --git a/text b/text",
+            "index 92bfae2..d800886 100644",
+            "--- a/text",
+            "+++ b/text",
+            "@@ -1 +1 @@",
+            "-old",
+            "+new");
+
+    PatchUtil.applyToSingleFile(patchFile, 1, root, text);
+
+    assertThat(FileSystemUtils.readContent(text, UTF_8)).isEqualTo("new\n");
+  }
 }

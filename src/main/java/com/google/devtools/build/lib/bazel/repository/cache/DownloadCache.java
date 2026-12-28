@@ -14,6 +14,7 @@
 
 package com.google.devtools.build.lib.bazel.repository.cache;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
@@ -148,7 +149,7 @@ public class DownloadCache {
   }
 
   /** A use of an entry, which keeps garbage collection from removing it until closed. */
-  private interface EntryUse extends AutoCloseable {
+  interface EntryUse extends AutoCloseable {
     @Override
     void close() throws IOException;
   }
@@ -191,7 +192,7 @@ public class DownloadCache {
       return;
     }
     new RepositoryCacheGarbageCollector(root, /* maxSizeBytes= */ 0, Duration.ZERO)
-        .free(minFreeSpace - usable);
+        .free(minFreeSpace - usable, this::ifUnused);
   }
 
   public ImmutableList<IdleTask> createGcIdleTasks(
@@ -264,8 +265,9 @@ public class DownloadCache {
    *
    * @return null if garbage collection is removing the entry
    */
+  @VisibleForTesting
   @Nullable
-  private EntryUse useEntry(Path entryDir) {
+  EntryUse useEntry(Path entryDir) {
     Path lockPath = entryLockPath(entryDir);
     while (true) {
       EntryLock entryLock;
@@ -291,6 +293,35 @@ public class DownloadCache {
         }
         entryLock.users++;
         return () -> releaseEntry(lockPath, entryLock);
+      }
+    }
+  }
+
+  /**
+   * Runs an action on an entry that this process doesn't use, and keeps it from starting to use it
+   * meanwhile. A process can't lock a file that it already holds a lock on.
+   */
+  void ifUnused(Path entryDir, RepositoryCacheGarbageCollector.EntryAction action)
+      throws IOException, InterruptedException {
+    Path lockPath = entryLockPath(entryDir);
+    while (true) {
+      EntryLock entryLock;
+      synchronized (this) {
+        entryLock = entryLocks.computeIfAbsent(lockPath, unused -> new EntryLock());
+      }
+      synchronized (entryLock) {
+        if (entryLock.released) {
+          continue;
+        }
+        if (entryLock.users > 0) {
+          return;
+        }
+        try {
+          action.run();
+        } finally {
+          removeEntryLock(lockPath, entryLock);
+        }
+        return;
       }
     }
   }

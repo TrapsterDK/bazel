@@ -527,7 +527,11 @@ public class PatchUtil {
       LineType type = getLineType(line, isReadingChunk, isGitDiff);
       if (isGitDiff
           && !isReadingChunk
-          && (line.equals("GIT binary patch") || line.startsWith("Binary files "))) {
+          && (line.equals("GIT binary patch") || line.startsWith("Binary files "))
+          && (singleFile == null
+              || singleFile.equals(
+                  getFilePath(
+                      deletedPath(gitHeaderPaths, strip, i), outputDirectory, i)))) {
         throw new PatchFailedException(
             String.format(
                 "Cannot apply the binary change to %s at line %d, only text can be patched.",

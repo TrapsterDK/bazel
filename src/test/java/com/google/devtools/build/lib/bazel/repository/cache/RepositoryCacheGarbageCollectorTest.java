@@ -115,7 +115,8 @@ public final class RepositoryCacheGarbageCollectorTest {
     Path older = completeEntry(100, Duration.ofDays(2));
     Path newest = completeEntry(100, Duration.ofDays(1));
 
-    new RepositoryCacheGarbageCollector(root, 0, Duration.ZERO).free(150);
+    new RepositoryCacheGarbageCollector(root, 0, Duration.ZERO)
+        .free(150, (entry, action) -> action.run());
 
     assertThat(oldest.exists()).isFalse();
     assertThat(older.exists()).isFalse();

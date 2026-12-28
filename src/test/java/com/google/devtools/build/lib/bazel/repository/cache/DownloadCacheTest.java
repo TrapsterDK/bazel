@@ -50,6 +50,7 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.ExpectedException;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 import org.junit.runners.Parameterized.Parameters;
@@ -61,6 +62,7 @@ public class DownloadCacheTest {
   private static final Duration IDLE_DELAY = Duration.ofHours(1);
 
   @Rule public ExpectedException thrown = ExpectedException.none();
+  @Rule public TemporaryFolder tmp = new TemporaryFolder();
 
   private Scratch scratch;
   private DownloadCache downloadCache;
@@ -124,6 +126,25 @@ public class DownloadCacheTest {
   public void testNonExistentCacheValue() throws Exception {
     String fakeHash = "a".repeat(64);
     assertThat(downloadCache.exists(fakeHash, keyType)).isFalse();
+  }
+
+  @Test
+  public void testFreeSpaceSkipsAnEntryThatThisProcessUses() throws Exception {
+    Path cache = new JavaIoFileSystem(digestHashFunction).getPath(tmp.getRoot().getPath());
+    Path file = cache.getChild("file");
+    FileSystemUtils.writeContent(file, Charset.defaultCharset(), "contents");
+    DownloadCache diskCache = new DownloadCache();
+    diskCache.setPath(cache);
+    diskCache.put(hash, file, keyType, /* canonicalId= */ null);
+    Path entry = keyType.getCachePath(cache).getChild(hash);
+
+    try (var use = diskCache.useEntry(entry)) {
+      diskCache.freeSpace(Long.MAX_VALUE);
+      assertThat(entry.exists()).isTrue();
+    }
+    diskCache.freeSpace(Long.MAX_VALUE);
+
+    assertThat(entry.exists()).isFalse();
   }
 
   /** Test that the put method correctly stores the downloaded file into the cache. */
