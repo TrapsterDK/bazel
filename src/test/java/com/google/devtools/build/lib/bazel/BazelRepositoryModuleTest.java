@@ -245,20 +245,8 @@ public final class BazelRepositoryModuleTest {
 
   @Test
   public void disabledRepoContentsCache_downloadCacheStillFreesSpace() throws Exception {
-    Path downloads = createDirectory(cachePath.replaceName("repository_cache"));
-    Path entry =
-        createDirectory(
-            KeyType.SHA256
-                .getCachePath(downloads.getChild("content_addressable"))
-                .getChild(ENTRY_HASH));
-    FileSystemUtils.writeContentAsLatin1(
-        entry.getChild(DownloadCache.DEFAULT_CACHE_FILENAME), "data");
-    var env =
-        initCommand(
-            BuildCommand.class,
-            "--repo_contents_cache=",
-            "--repository_cache=" + downloads,
-            "--repo_contents_cache_gc_min_free_space=" + Long.MAX_VALUE);
+    Path entry = addDownload();
+    var env = initCommandThatNeedsSpace();
 
     module.beforeCommand(env);
     module.afterCommand();
@@ -267,6 +255,48 @@ public final class BazelRepositoryModuleTest {
     }
 
     assertThat(entry.exists()).isFalse();
+  }
+
+  @Test
+  public void disabledDownloads_keepsTheDownloadCache() throws Exception {
+    Path entry = addDownload();
+    var env = initCommandThatNeedsSpace("--repository_disable_download");
+
+    module.beforeCommand(env);
+    // As a fetch does before it reads the entry.
+    module.getRepoContentsCache().freeSpaceDuringCommand();
+    assertThat(entry.exists()).isTrue();
+    module.afterCommand();
+    for (IdleTask task : env.getIdleTasks()) {
+      task.run();
+    }
+
+    assertThat(entry.exists()).isTrue();
+  }
+
+  /** Adds an entry to a download cache. */
+  private Path addDownload() throws IOException {
+    Path downloads = createDirectory(cachePath.replaceName("repository_cache"));
+    Path entry =
+        createDirectory(
+            KeyType.SHA256
+                .getCachePath(downloads.getChild("content_addressable"))
+                .getChild(ENTRY_HASH));
+    FileSystemUtils.writeContentAsLatin1(
+        entry.getChild(DownloadCache.DEFAULT_CACHE_FILENAME), "data");
+    return entry;
+  }
+
+  private CommandEnvironment initCommandThatNeedsSpace(String... options) throws Exception {
+    return initCommand(
+        BuildCommand.class,
+        ImmutableList.<String>builder()
+            .add("--repo_contents_cache=")
+            .add("--repository_cache=" + cachePath.replaceName("repository_cache"))
+            .add("--repo_contents_cache_gc_min_free_space=" + Long.MAX_VALUE)
+            .add(options)
+            .build()
+            .toArray(new String[0]));
   }
 
   @Test

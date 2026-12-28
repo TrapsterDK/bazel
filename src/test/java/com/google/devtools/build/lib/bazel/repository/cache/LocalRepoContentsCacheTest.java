@@ -2699,9 +2699,9 @@ public final class LocalRepoContentsCacheTest {
     var second = addSizedRepo(cachePath, "b", 1000, 200);
     var third = addSizedRepo(cachePath, "c", 1000, 300);
     var cache = newCache(cachePath);
-    var usable = new AtomicLong(1000);
+    var usable = new AtomicLong(3000);
     cache.setUsableSpace(path -> usable.get());
-    cache.setMinFreeSpace(2000, minFreeSpace -> {});
+    cache.setMinFreeSpace(4000, minFreeSpace -> {});
 
     cache.freeSpaceDuringCommand();
     cache.freeSpaceDuringCommand();
@@ -2709,16 +2709,39 @@ public final class LocalRepoContentsCacheTest {
     assertThat(second.exists()).isTrue();
 
     // The command used up more space.
-    usable.set(500);
+    usable.set(2500);
     cache.freeSpaceDuringCommand();
-    cache.createFreeSpaceIdleTask(2000).run();
+    cache.createFreeSpaceIdleTask(4000).run();
     assertThat(second.exists()).isFalse();
     assertThat(third.exists()).isTrue();
 
     // The next command starts over.
-    cache.setMinFreeSpace(2000, minFreeSpace -> {});
+    cache.setMinFreeSpace(4000, minFreeSpace -> {});
     cache.freeSpaceDuringCommand();
     assertThat(third.exists()).isFalse();
+  }
+
+  @Test
+  public void freeSpaceDuringCommand_deletesMoreForWhatWasWrittenDuringTheLastCheck()
+      throws Exception {
+    var cachePath = newCachePath();
+    var first = addSizedRepo(cachePath, "a", 1000, 100);
+    var second = addSizedRepo(cachePath, "b", 1000, 200);
+    var third = addSizedRepo(cachePath, "c", 1000, 300);
+    var fourth = addSizedRepo(cachePath, "d", 1000, 400);
+    var cache = newCache(cachePath);
+    // Another process writes 3000 bytes while the first entry is deleted.
+    cache.setUsableSpace(path -> first.exists() ? 9000 : 7000);
+    cache.setMinFreeSpace(10_000, minFreeSpace -> {});
+
+    cache.freeSpaceDuringCommand();
+    assertThat(first.exists()).isFalse();
+    assertThat(second.exists()).isTrue();
+
+    cache.freeSpaceDuringCommand();
+    assertThat(second.exists()).isFalse();
+    assertThat(third.exists()).isFalse();
+    assertThat(fourth.exists()).isTrue();
   }
 
   @Test

@@ -272,8 +272,8 @@ public class DownloadCache {
     private final UnreportedFreeSpace unreported = new UnreportedFreeSpace();
 
     /**
-     * Whether a check failed, most likely since the cache isn't writable. Every later one would log
-     * the same.
+     * Whether a check failed, most likely since the cache isn't writable or its free space is
+     * unknown. Every later one would log the same.
      */
     private boolean failed;
 
@@ -285,12 +285,21 @@ public class DownloadCache {
     public void freeSpace(long minFreeSpace) throws IOException, InterruptedException {
       Path root = path;
       // Without the directory, nothing has been cached yet.
-      if (failed
-          || root == null
-          || !root.isDirectory()
-          || unreported.missing(minFreeSpace, usableSpace.of(root)) == 0) {
+      if (failed || root == null || !root.isDirectory()) {
         return;
       }
+      try {
+        if (unreported.missing(minFreeSpace, usableSpace.of(root)) > 0) {
+          deleteEntries(root, minFreeSpace);
+        }
+      } catch (IOException e) {
+        failed = true;
+        throw e;
+      }
+    }
+
+    private void deleteEntries(Path root, long minFreeSpace)
+        throws IOException, InterruptedException {
       try (var freeSpaceLock =
           FileSystemLock.tryGet(root.getChild(FREE_SPACE_LOCK_PATH), LockMode.EXCLUSIVE)) {
         var gc = new RepositoryCacheGarbageCollector(root, /* maxSizeBytes= */ 0, Duration.ZERO);
@@ -298,13 +307,14 @@ public class DownloadCache {
         long missing = unreported.missing(minFreeSpace, usableSpace.of(root));
         if (missing > 0) {
           long freed = gc.free(missing, DownloadCache.this::ifUnused);
-          unreported.update(minFreeSpace, usableSpace.of(root), Math.max(0, missing - freed));
+          unreported.update(
+              minFreeSpace,
+              usableSpace.of(root),
+              Math.max(0, missing - freed),
+              unreported.bytes() + freed);
         }
       } catch (LockAlreadyHeldException e) {
         // Another server is freeing space.
-      } catch (IOException e) {
-        failed = true;
-        throw e;
       }
     }
   }

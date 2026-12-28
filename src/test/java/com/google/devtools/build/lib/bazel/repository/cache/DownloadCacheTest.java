@@ -191,6 +191,28 @@ public class DownloadCacheTest {
   }
 
   @Test
+  public void freeSpaceCheck_deletesMoreForWhatWasWrittenDuringTheLastCheck() throws Exception {
+    Path cache = newDiskCachePath();
+    Path first = addEntry(cache, "a", 1000, 100);
+    Path second = addEntry(cache, "b", 1000, 200);
+    Path third = addEntry(cache, "c", 1000, 300);
+    Path fourth = addEntry(cache, "d", 1000, 400);
+    DownloadCache diskCache = new DownloadCache();
+    diskCache.setPath(cache);
+    // Another process writes 3000 bytes while the first entry is deleted.
+    CheaperCache check = diskCache.createFreeSpaceCheck(path -> first.exists() ? 9000 : 7000);
+
+    check.freeSpace(10_000);
+    assertThat(first.exists()).isFalse();
+    assertThat(second.exists()).isTrue();
+
+    check.freeSpace(10_000);
+    assertThat(second.exists()).isFalse();
+    assertThat(third.exists()).isFalse();
+    assertThat(fourth.exists()).isTrue();
+  }
+
+  @Test
   public void freeSpaceCheck_leavesItToAServerThatIsFreeingSpace() throws Exception {
     Path cache = newDiskCachePath();
     Path entry = addEntry(cache, "a", 1000, 100);
@@ -226,6 +248,25 @@ public class DownloadCacheTest {
 
     diskCache.createFreeSpaceCheck(path -> 0).freeSpace(1000);
     assertThat(entry.exists()).isFalse();
+  }
+
+  @Test
+  public void freeSpaceCheck_givesUpUntilTheNextCommandIfTheFreeSpaceIsUnknown() throws Exception {
+    Path cache = newDiskCachePath();
+    var queries = new AtomicLong();
+    DownloadCache diskCache = new DownloadCache();
+    diskCache.setPath(cache);
+    CheaperCache check =
+        diskCache.createFreeSpaceCheck(
+            path -> {
+              queries.incrementAndGet();
+              throw new IOException("unknown");
+            });
+
+    assertThrows(IOException.class, () -> check.freeSpace(1000));
+    check.freeSpace(1000);
+
+    assertThat(queries.get()).isEqualTo(1);
   }
 
   /** Test that the put method correctly stores the downloaded file into the cache. */

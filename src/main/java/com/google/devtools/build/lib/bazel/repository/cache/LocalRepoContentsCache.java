@@ -1743,7 +1743,7 @@ public final class LocalRepoContentsCache {
         deleted += size;
         long usable = usableSpace.of(root);
         missing = missingSpace(minFreeSpace, usableAtStart, usable, deleted);
-        unreportedFreeSpace.update(minFreeSpace, usable, missing);
+        unreportedFreeSpace.update(minFreeSpace, usable, missing, deleted);
         if (missing == 0) {
           setMissingSpace(minFreeSpace, 0);
           return true;

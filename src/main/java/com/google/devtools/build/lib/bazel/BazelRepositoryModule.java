@@ -473,7 +473,12 @@ public class BazelRepositoryModule extends BlazeModule {
               repoOptions.getRepoContentsCacheGcMaxSize() > 0 || minFreeSpace > 0);
       repositoryCache
           .getRepoContentsCache()
-          .setMinFreeSpace(minFreeSpace, repositoryCache.getDownloadCache().createFreeSpaceCheck());
+          .setMinFreeSpace(
+              minFreeSpace,
+              // Without downloads, a fetch can't replace a file that this deletes.
+              repoOptions.getDisableDownload()
+                  ? unused -> {}
+                  : repositoryCache.getDownloadCache().createFreeSpaceCheck());
       downloadManager.setFreeSpaceCheck(
           repositoryCache.getRepoContentsCache()::freeSpaceDuringCommand);
       // Before startCommand, which fails on a full disk: these tasks are what frees space then.

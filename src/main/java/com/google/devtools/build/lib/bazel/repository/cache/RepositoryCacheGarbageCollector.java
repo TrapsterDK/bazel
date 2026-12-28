@@ -234,7 +234,8 @@ final class RepositoryCacheGarbageCollector {
    * Deletes the least recently used entries that aren't in use until that frees {@code bytes}.
    *
    * <p>Entries whose file is hard linked into a repo are deleted too, since that repo can't free
-   * the space either while the link is left. But they don't count as freed.
+   * the space either while the link is left. But they don't count as freed. Like {@link #run}, this
+   * keeps entries with a temporary file more recent than {@link #GRACE_PERIOD}.
    *
    * @return how many bytes this freed
    */
@@ -244,8 +245,10 @@ final class RepositoryCacheGarbageCollector {
     if (!trashDir.isDirectory(Symlinks.NOFOLLOW)) {
       return 0;
     }
+    root.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
+    long graceCutoff = root.getLastModifiedTimeNanos() - GRACE_PERIOD.toNanos();
     List<Entry> candidates = new ArrayList<>();
-    for (Entry entry : scanEntries(Long.MIN_VALUE)) {
+    for (Entry entry : scanEntries(graceCutoff)) {
       if (entry.complete()) {
         candidates.add(entry);
       }
@@ -267,8 +270,10 @@ final class RepositoryCacheGarbageCollector {
               withEntryLock(
                   lockPath,
                   lock -> {
-                    Entry current = scanEntry(candidate.dir(), Long.MIN_VALUE);
-                    if (current == null || current.lastUse() != candidate.lastUse()) {
+                    Entry current = scanEntry(candidate.dir(), graceCutoff);
+                    if (current == null
+                        || current.lastUse() != candidate.lastUse()
+                        || current.newestTmp() >= graceCutoff) {
                       return;
                     }
                     long size =
