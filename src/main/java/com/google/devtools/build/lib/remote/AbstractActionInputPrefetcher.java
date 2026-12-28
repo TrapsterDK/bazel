@@ -64,6 +64,7 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.OutputPermissions;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.SymlinkTargetType;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import io.reactivex.rxjava3.core.Completable;
 import java.io.IOException;
@@ -72,8 +73,9 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
@@ -88,6 +90,9 @@ import javax.annotation.Nullable;
  */
 public abstract class AbstractActionInputPrefetcher implements ActionInputPrefetcher {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
+
+  // The most symlinks that any OS follows in a path: 40 on Linux, 32 on macOS and 63 on Windows.
+  static final int MAX_SYMLINKS_OF_ANY_OS = 63;
 
   // Excludes opening a file while a download is being moved to its path. The file is visible at the
   // path as soon as it has been renamed, but Windows only closes the handle used to rename it
@@ -238,11 +243,17 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
   private final Striped<ReadWriteLock> treeArtifactLocks =
       Striped.lazyWeakReadWriteLock(Integer.MAX_VALUE);
 
-  // Canonical paths of the parent directories of inputs outside the exec root. A prefetcher lives
-  // for a single command, during which the symlinks in external repos don't change, so a parent
-  // shared by many inputs is only resolved once instead of once per input of every spawn. Only
-  // successful resolutions are kept, as a missing parent may still be created.
-  private final ConcurrentHashMap<Path, Path> resolvedParents = new ConcurrentHashMap<>();
+  // The directory containing the external repos if they may be served from memory. It and the
+  // directories above it may be reached through symlinks, which are none of the prefetcher's
+  // business: they belong to the storage of the repos, not to their contents.
+  private final PathFragment externalDirectory;
+
+  // Directories of inputs outside the exec root that are known to not be symlinks and to not be
+  // reached through symlinks below externalDirectory. A prefetcher lives for a single command,
+  // during which the symlinks in external repos don't change, so a directory shared by many inputs
+  // is only checked once instead of once per input of every spawn. Missing directories aren't
+  // included as they may still be created.
+  private final Set<Path> symlinkFreeDirectories = ConcurrentHashMap.newKeySet();
 
   /**
    * A symlink in the output tree that either points to another artifact's absolute path or
@@ -277,6 +288,10 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
     this.remoteOutputChecker = remoteOutputChecker;
     this.outputDirectoryHelper = outputDirectoryHelper;
     this.outputPermissions = outputPermissions;
+    this.externalDirectory =
+        execRoot.getFileSystem() instanceof LazyMaterializer lazyMaterializer
+            ? lazyMaterializer.getExternalDirectory()
+            : PathFragment.create("/");
   }
 
   private static boolean shouldDownloadFile(Path path, FileArtifactValue metadata)
@@ -658,13 +673,20 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
       var symlinkChain = ImmutableList.<Symlink>builder();
       Path currentPath = inputPath;
       Path symlinkPath;
-      var seenPaths = new HashSet<Path>();
-      var maxAttempt = 32;
+      // The symlinks whose targets are still being resolved, with the number of segments below each
+      // of them. Reaching one of them again means that its target passes through itself, which is a
+      // loop even if the path keeps growing. In contrast, a path can pass through the same symlink
+      // repeatedly without looping, e.g. through one to its own parent directory.
+      var unresolvedSymlinks = new HashMap<Path, Integer>();
+      var maxAttempt = MAX_SYMLINKS_OF_ANY_OS;
       while ((symlinkPath = getFirstSymlinkOnPath(currentPath)) != null) {
-        if (!seenPaths.add(currentPath) || maxAttempt-- == 0) {
+        int remaining =
+            currentPath.asFragment().segmentCount() - symlinkPath.asFragment().segmentCount();
+        // The target of a symlink has been resolved once a segment from below it is reached.
+        unresolvedSymlinks.values().removeIf(segmentsBelow -> segmentsBelow > remaining);
+        if (unresolvedSymlinks.putIfAbsent(symlinkPath, remaining) != null || maxAttempt-- == 0) {
           if (metadata.getType() == FileStateType.SYMLINK) {
-            // A symlink that leads into a symlink loop, which is reproduced verbatim just like a
-            // dangling symlink.
+            // No OS can follow this symlink, so it is reproduced verbatim just like a dangling one.
             break;
           }
           throw new FileSymlinkLoopException(
@@ -685,27 +707,15 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
 
   /**
    * Returns the topmost symlink among the given path and its ancestors, or null if none of them is
-   * a symlink.
+   * a symlink. The external directory and its ancestors are never returned.
    */
   @Nullable
   private Path getFirstSymlinkOnPath(Path path) throws IOException {
-    Path parent = checkNotNull(path.getParentDirectory());
-    Path resolvedParent = resolvedParents.get(parent);
-    if (resolvedParent == null) {
-      try {
-        resolvedParent = parent.resolveSymbolicLinks();
-        resolvedParents.put(parent, resolvedParent);
-      } catch (IOException e) {
-        // The parent doesn't exist or is reached through a dangling symlink or a symlink loop,
-        // which are reproduced verbatim.
-        resolvedParent = null;
-      }
-    }
-    // Only the path itself and those of its ancestors that aren't also ancestors of the resolved
-    // parent can be symlinks. If the parent can't be resolved, any ancestor can be one.
     var candidates = new ArrayDeque<Path>();
     for (Path candidate = path;
-        candidate != null && (resolvedParent == null || !resolvedParent.startsWith(candidate));
+        candidate != null
+            && !externalDirectory.startsWith(candidate.asFragment())
+            && !symlinkFreeDirectories.contains(candidate);
         candidate = candidate.getParentDirectory()) {
       candidates.push(candidate);
     }
@@ -717,6 +727,9 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
       }
       if (stat.isSymbolicLink()) {
         return candidate;
+      }
+      if (stat.isDirectory()) {
+        symlinkFreeDirectories.add(candidate);
       }
     }
     return null;
@@ -1040,12 +1053,13 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
 
   private Completable plantSymlink(Symlink symlink) {
     Path linkPath = symlink.linkPath().forHostFileSystem();
+    boolean inExecRoot = symlink.linkPath().asFragment().startsWith(execRoot.asFragment());
     return downloadCache.execute(
         linkPath,
         Completable.defer(
             () -> {
               Path parentDir = checkNotNull(linkPath.getParentDirectory());
-              if (symlink.linkPath().asFragment().startsWith(execRoot.asFragment())) {
+              if (inExecRoot) {
                 // As in finalizeDownload, the parent directory of an output may be missing: the
                 // action that owns it may have been an action cache hit in this invocation and the
                 // output tree may have been externally modified since the action ran.
@@ -1055,8 +1069,14 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
                 // exist yet.
                 parentDir.createDirectoryAndParents();
               }
+              // The target of a symlink in an external repo may not be on disk yet, but its type is
+              // known from the contents of the repo.
+              SymlinkTargetType targetType =
+                  !inExecRoot && isDirectory(symlink.linkPath())
+                      ? SymlinkTargetType.DIRECTORY
+                      : SymlinkTargetType.UNSPECIFIED;
               try {
-                linkPath.createSymbolicLink(symlink.targetPath());
+                linkPath.createSymbolicLink(symlink.targetPath(), targetType);
               } catch (IOException e) {
                 if (isSymlinkTo(linkPath, symlink.targetPath())) {
                   // The symlink is already in place and may be read concurrently, e.g. by an action
@@ -1068,11 +1088,21 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
                 if (!linkPath.delete()) {
                   throw e;
                 }
-                linkPath.createSymbolicLink(symlink.targetPath());
+                linkPath.createSymbolicLink(symlink.targetPath(), targetType);
               }
               return Completable.complete();
             }),
         forceRefetch(linkPath));
+  }
+
+  private static boolean isDirectory(Path path) throws IOException {
+    try {
+      FileStatus stat = path.statIfFound();
+      return stat != null && stat.isDirectory();
+    } catch (FileSymlinkLoopException e) {
+      // Symlink loops are reproduced verbatim.
+      return false;
+    }
   }
 
   /**

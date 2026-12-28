@@ -174,6 +174,14 @@ public abstract class FileSystem {
   public abstract boolean supportsSymbolicLinksNatively(PathFragment path);
 
   /**
+   * Returns whether symbolic links to directories are created as such rather than as junctions,
+   * through which nested relative symbolic links resolve differently.
+   */
+  public boolean supportsDirectorySymbolicLinksNatively(PathFragment path) {
+    return supportsSymbolicLinksNatively(path);
+  }
+
+  /**
    * Returns whether or not the FileSystem supports hard links.
    *
    * <p>Returns true if FileSystem supports the following:

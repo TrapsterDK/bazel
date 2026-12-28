@@ -74,6 +74,7 @@ import com.google.devtools.build.lib.util.TempPathGenerator;
 import com.google.devtools.build.lib.vfs.DelegateFileSystem;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Dirent;
+import com.google.devtools.build.lib.vfs.FileSymlinkLoopException;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
@@ -913,7 +914,68 @@ public abstract class ActionInputPrefetcherTestBase {
   }
 
   @Test
-  public void prefetchFiles_externalRepoFiles_sharedParentResolvedOnce() throws Exception {
+  public void prefetchFiles_externalRepoSymlink_loopThroughGrowingPath_reproduced()
+      throws Exception {
+    Path loop = fs.getPath("/external/repo/loop");
+    loop.getParentDirectory().createDirectoryAndParents();
+    // Following the symlink even once more than necessary results in a very deep path.
+    PathFragment target = PathFragment.create("loop" + "/d".repeat(512));
+    loop.createSymbolicLink(target);
+    clearInvocations(fs);
+
+    prefetchExternalRepoSymlink(loop);
+
+    assertThat(loop.readSymbolicLink()).isEqualTo(target);
+    // The path of the symlink and that of its target.
+    verify(fs, times(2)).statIfFound(loop.asFragment(), /* followSymlinks= */ false);
+  }
+
+  @Test
+  public void prefetchFiles_externalRepoSymlink_longChain_reproduced() throws Exception {
+    Path repo = fs.getPath("/external/repo");
+    repo.createDirectoryAndParents();
+    // Linux follows up to 40 symlinks in a path.
+    for (int i = 0; i < 40; i++) {
+      repo.getChild("link" + i).createSymbolicLink(PathFragment.create("link" + (i + 1)));
+    }
+    clearInvocations(fs);
+
+    prefetchExternalRepoSymlink(repo.getChild("link0"));
+
+    verify(fs).createSymbolicLink(eq(repo.getChild("link0").asFragment()), any(), any());
+    verify(fs).createSymbolicLink(eq(repo.getChild("link39").asFragment()), any(), any());
+  }
+
+  @Test
+  public void prefetchFiles_externalRepoSymlink_tooManySymlinks_reproduced() throws Exception {
+    Path repo = fs.getPath("/external/repo");
+    repo.createDirectoryAndParents();
+    repo.getChild("self").createSymbolicLink(PathFragment.create("."));
+    // No OS can follow this symlink, but the rest of the repo can still be used.
+    Path symlink = repo.getChild("symlink");
+    symlink.createSymbolicLink(PathFragment.create("self/".repeat(100) + "file"));
+    clearInvocations(fs);
+
+    prefetchExternalRepoSymlink(symlink);
+
+    verify(fs).createSymbolicLink(eq(symlink.asFragment()), any(), any());
+  }
+
+  private void prefetchExternalRepoSymlink(Path symlink) throws Exception {
+    ActionInput input = ActionInputHelper.fromPath(symlink.asFragment());
+    FileArtifactValue metadata = FileArtifactValue.createForUnresolvedSymlink(symlink);
+    wait(
+        createPrefetcher(new HashMap<>())
+            .prefetchFilesInterruptibly(
+                action,
+                ImmutableList.of(input),
+                unused -> metadata,
+                Priority.MEDIUM,
+                Reason.INPUTS));
+  }
+
+  @Test
+  public void prefetchFiles_externalRepoFiles_sharedParentCheckedOnce() throws Exception {
     Map<ActionInput, FileArtifactValue> metadata = new HashMap<>();
     Map<HashCode, byte[]> cas = new HashMap<>();
     Path dir = fs.getPath("/external/repo/include/nested");
@@ -946,7 +1008,7 @@ public abstract class ActionInputPrefetcherTestBase {
 
     assertThat(FileSystemUtils.readContent(dir.getChild("a.h"), UTF_8)).isEqualTo("a.h");
     assertThat(FileSystemUtils.readContent(dir.getChild("b.h"), UTF_8)).isEqualTo("b.h");
-    verify(fs, times(1)).resolveSymbolicLinks(dir.asFragment());
+    verify(fs, times(1)).statIfFound(dir.asFragment(), /* followSymlinks= */ false);
   }
 
   @Test

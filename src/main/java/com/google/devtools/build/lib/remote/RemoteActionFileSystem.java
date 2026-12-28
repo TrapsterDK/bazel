@@ -284,6 +284,11 @@ public class RemoteActionFileSystem extends FileSystem {
   }
 
   @Override
+  public boolean supportsDirectorySymbolicLinksNatively(PathFragment path) {
+    return localFs.supportsDirectorySymbolicLinksNatively(path);
+  }
+
+  @Override
   public boolean supportsHardLinksNatively(PathFragment path) {
     return localFs.supportsHardLinksNatively(path);
   }
@@ -1012,8 +1017,8 @@ public class RemoteActionFileSystem extends FileSystem {
     }
 
     @Override
-    public byte[] getxattr(String name) throws IOException {
-      throw new IllegalStateException("Shouldn't be called directly");
+    public byte[] getxattr(String name) {
+      return null;
     }
 
     @Override

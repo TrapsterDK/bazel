@@ -262,7 +262,13 @@ public class DigestWriter {
             .addBoolean(
                 outputBase
                     .getFileSystem()
-                    .supportsSymbolicLinksNatively(outputBase.asFragment()));
+                    .supportsSymbolicLinksNatively(outputBase.asFragment()))
+            // Relative symlinks below a symlink to a directory resolve differently if it is a
+            // junction, which can influence the files that a repo rule reads through it.
+            .addBoolean(
+                outputBase
+                    .getFileSystem()
+                    .supportsDirectorySymbolicLinksNatively(outputBase.asFragment()));
     fp.addInt(environInputs.size());
     environInputs.forEach(
         (key, value) -> fp.addString(key.toString()).addNullableString(value.orElse(null)));

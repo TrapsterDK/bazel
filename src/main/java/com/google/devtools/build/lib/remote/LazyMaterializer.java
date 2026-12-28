@@ -23,6 +23,9 @@ import javax.annotation.Nullable;
  * storage, and that supports materializing them to the local file system on demand.
  */
 public interface LazyMaterializer {
+  /** Returns the directory that contains the external repositories. */
+  PathFragment getExternalDirectory();
+
   /** Returns the recorded file permissions, or the default for a path outside the overlay. */
   int getMaterializationPermissions(PathFragment path, int defaultPermissions) throws IOException;
 

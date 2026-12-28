@@ -18,19 +18,22 @@ import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.SymlinkTargetType;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
+import java.util.ArrayList;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 
 /** Tests for {@link RepositoryUtils}. */
-@RunWith(JUnit4.class)
+@RunWith(TestParameterInjector.class)
 public final class RepositoryUtilsTest {
 
   private static RepositoryUtils.ReplantSymlinksResult replantSymlinks(
@@ -91,6 +94,31 @@ public final class RepositoryUtilsTest {
 
     assertThat(result.safeForLocalCache()).isTrue();
     assertThat(result.safeForRemoteCache()).isFalse();
+  }
+
+  @Test
+  public void replantSymlinks_fileSymlinksUnsupported_symlinkOutOfRepo_targetNotAccessed(
+      @TestParameter({"/mnt/drive/file", "../../../mnt/drive/file"}) String target)
+      throws Exception {
+    var accessedPaths = new ArrayList<PathFragment>();
+    var fs =
+        new FileSystemWithoutFileSymlinks() {
+          @Override
+          public FileStatus statIfFound(PathFragment path, boolean followSymlinks)
+              throws IOException {
+            if (followSymlinks) {
+              accessedPaths.add(path);
+            }
+            return super.statIfFound(path, followSymlinks);
+          }
+        };
+
+    var result = replantSymlinks(fs, target);
+
+    assertThat(result.remoteCacheObstacle())
+        .hasValue("symlink link -> " + target + " doesn't resolve within the repo");
+    assertThat(accessedPaths)
+        .doesNotContain(PathFragment.create("/output_base/external/repo/link"));
   }
 
   @Test
@@ -165,7 +193,7 @@ public final class RepositoryUtilsTest {
    * A file system that reports that it can't create symlinks to files, like the Windows file system
    * does by default.
    */
-  private static final class FileSystemWithoutFileSymlinks extends InMemoryFileSystem {
+  private static class FileSystemWithoutFileSymlinks extends InMemoryFileSystem {
     FileSystemWithoutFileSymlinks() {
       super(DigestHashFunction.SHA256);
     }
