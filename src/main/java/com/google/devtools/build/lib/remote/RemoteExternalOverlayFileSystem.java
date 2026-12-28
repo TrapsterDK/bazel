@@ -782,6 +782,11 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
   }
 
   @Override
+  public PathFragment getExternalDirectory() {
+    return externalDirectory;
+  }
+
+  @Override
   public int getMaterializationPermissions(PathFragment path, int defaultPermissions)
       throws IOException {
     if (path.startsWith(externalDirectory)) {
@@ -1481,6 +1486,20 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
 
     RemoteExternalFileSystem(DigestHashFunction hashFunction) {
       super(hashFunction);
+    }
+
+    // The base implementation gives up on chains of symlinks that Linux still follows, which would
+    // leave the file at their end out of a materialization.
+    @Override
+    public Path resolveSymbolicLinks(PathFragment path) throws IOException {
+      PathFragment parent = path.getParentDirectory();
+      return parent == null
+          ? getPath(path)
+          : getPath(
+              appendSegment(
+                  resolveSymbolicLinks(parent).asFragment(),
+                  path.getBaseName(),
+                  AbstractActionInputPrefetcher.MAX_SYMLINKS_OF_ANY_OS));
     }
 
     private void mount(PathFragment path, FileSystemSnapshot.Directory tree, Instant expiration)

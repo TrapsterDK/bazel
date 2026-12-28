@@ -17,14 +17,18 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 
 import build.bazel.remote.execution.v2.Digest;
 import build.bazel.remote.execution.v2.Directory;
+import build.bazel.remote.execution.v2.DirectoryNode;
 import build.bazel.remote.execution.v2.FileNode;
+import build.bazel.remote.execution.v2.SymlinkNode;
 import build.bazel.remote.execution.v2.Tree;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -56,12 +60,17 @@ import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.remote.util.InMemoryCacheClient;
 import com.google.devtools.build.lib.testutil.TestThread;
 import com.google.devtools.build.lib.testutil.TestUtils;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.Pair;
+import com.google.devtools.build.lib.util.TempPathGenerator;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
+import com.google.devtools.build.lib.vfs.JavaIoFileSystem;
 import com.google.devtools.build.lib.vfs.OutputPermissions;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.SymlinkTargetType;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.build.skyframe.SkyFunction;
@@ -73,6 +82,7 @@ import java.net.ConnectException;
 import java.net.NoRouteToHostException;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
@@ -465,6 +475,184 @@ public class RemoteActionInputFetcherTest extends ActionInputPrefetcherTestBase 
     } finally {
       overlayFs.afterCommand();
     }
+  }
+
+  /**
+   * Injects a repo with the given contents, which needs {@code helper.bzl} right away, below the
+   * given directory and materializes all of it.
+   */
+  private void injectAndMaterializeRepo(
+      FileSystem nativeFs, PathFragment externalDir, Directory.Builder root, Directory... children)
+      throws Exception {
+    injectAndMaterialize(
+        nativeFs,
+        externalDir,
+        overlayFs ->
+            overlayFs.ensureMaterialized(RepositoryName.create("repo"), /* requester= */ null),
+        root,
+        children);
+  }
+
+  private interface Materialization {
+    void run(RemoteExternalOverlayFileSystem overlayFs) throws Exception;
+  }
+
+  private void injectAndMaterialize(
+      FileSystem nativeFs,
+      PathFragment externalDir,
+      Materialization materialization,
+      Directory.Builder root,
+      Directory... children)
+      throws Exception {
+    byte[] contents = "contents".getBytes(UTF_8);
+    var digest = digestUtil.compute(contents);
+    root.addFiles(
+        FileNode.newBuilder().setName("helper.bzl").setDigest(digest).setIsExecutable(true));
+    var tree =
+        Tree.newBuilder().setRoot(root).addAllChildren(ImmutableList.copyOf(children)).build();
+    var cache =
+        newCombinedCache(
+            digestUtil, Map.of(HashCode.fromBytes(DigestUtil.toBinaryDigest(digest)), contents));
+    var overlayFs = new RemoteExternalOverlayFileSystem(externalDir, nativeFs);
+    var reporter = new Reporter(new EventBusEventHandler(eventBus));
+    var tempDir = nativeFs.getPath(externalDir.replaceName("tmp"));
+    tempDir.createDirectoryAndParents();
+    var prefetcher =
+        new RemoteActionInputFetcher(
+            reporter,
+            "none",
+            "none",
+            cache,
+            overlayFs.getPath(externalDir.replaceName("exec")),
+            new TempPathGenerator(tempDir),
+            DUMMY_REMOTE_OUTPUT_CHECKER,
+            ActionOutputDirectoryHelper.createForTesting(),
+            OutputPermissions.WRITABLE);
+    overlayFs.beforeCommand(
+        cache, prefetcher, reporter, "none", "none", () -> null, Duration.ofHours(1));
+    try {
+      assertThat(
+              overlayFs.injectRemoteRepo(
+                  RepositoryName.create("repo"),
+                  digestUtil.compute(tree),
+                  tree,
+                  "marker",
+                  mock(SkyFunction.Environment.class)))
+          .isTrue();
+      materialization.run(overlayFs);
+    } finally {
+      overlayFs.afterCommand();
+    }
+  }
+
+  @Test
+  public void prefetchFiles_externalDirectoryBelowSymlinks_symlinksLeftAlone() throws Exception {
+    // Creating symlinks requires special permissions on Windows.
+    assumeTrue(OS.getCurrent() != OS.WINDOWS);
+    var tmp = Files.createTempDirectory("storage");
+    var realFs = new JavaIoFileSystem(HASH_FUNCTION);
+    try {
+      // The kernel resolves the target of `alias` to physical/dest, not to dest.
+      for (String dir : ImmutableList.of("out", "physical/sub", "physical/dest/cache", "dest")) {
+        Files.createDirectories(tmp.resolve(dir));
+      }
+      Files.createSymbolicLink(
+          tmp.resolve("via"), java.nio.file.Path.of("physical/sub"));
+      Files.createSymbolicLink(
+          tmp.resolve("alias"), java.nio.file.Path.of("via/../dest"));
+      Files.createSymbolicLink(
+          tmp.resolve("out/external"), java.nio.file.Path.of("../alias/cache"));
+
+      injectAndMaterializeRepo(
+          realFs,
+          PathFragment.create(tmp.toString()).getRelative("out/external"),
+          Directory.newBuilder());
+
+      assertThat(Files.readSymbolicLink(tmp.resolve("alias")).toString())
+          .isEqualTo("via/../dest");
+      assertThat(Files.list(tmp.resolve("dest"))).isEmpty();
+      var file = tmp.resolve("physical/dest/cache/repo/helper.bzl");
+      assertThat(Files.readString(file)).isEqualTo("contents");
+      assertThat(Files.isExecutable(file)).isTrue();
+    } finally {
+      realFs.getPath(tmp.toString()).deleteTree();
+    }
+  }
+
+  @Test
+  public void prefetchFiles_externalRepoSymlinkToDirectory_plantedWithTargetType()
+      throws Exception {
+    var dir =
+        Directory.newBuilder()
+            .addSymlinks(SymlinkNode.newBuilder().setName("loop").setTarget("../a/loop"))
+            .build();
+    injectAndMaterializeRepo(
+        fs,
+        PathFragment.create("/output_base/external"),
+        Directory.newBuilder()
+            .addSymlinks(SymlinkNode.newBuilder().setName("0").setTarget("b/loop"))
+            .addSymlinks(SymlinkNode.newBuilder().setName("a").setTarget("b"))
+            .addSymlinks(SymlinkNode.newBuilder().setName("b").setTarget("dir"))
+            .addDirectories(
+                DirectoryNode.newBuilder().setName("dir").setDigest(digestUtil.compute(dir))),
+        dir);
+
+    var repo = PathFragment.create("/output_base/external/repo");
+    // Following `0` passes through `b` and `a` before it turns out to be a loop. Each symlink is
+    // planted after those its target passes through.
+    var inOrder = inOrder(fs);
+    inOrder
+        .verify(fs)
+        .createSymbolicLink(
+            repo.getChild("b"), PathFragment.create("dir"), SymlinkTargetType.DIRECTORY);
+    inOrder
+        .verify(fs)
+        .createSymbolicLink(
+            repo.getChild("a"), PathFragment.create("b"), SymlinkTargetType.DIRECTORY);
+    inOrder
+        .verify(fs)
+        .createSymbolicLink(
+            repo.getChild("0"), PathFragment.create("b/loop"), SymlinkTargetType.UNSPECIFIED);
+  }
+
+  @Test
+  public void ensureSubtreeMaterialized_longSymlinkChain_downloadsTarget() throws Exception {
+    // Linux follows up to 40 symlinks in a path.
+    var publicDir =
+        Directory.newBuilder()
+            .addSymlinks(SymlinkNode.newBuilder().setName("link0").setTarget("../x/link1"))
+            .build();
+    var x = Directory.newBuilder();
+    for (int i = 1; i < 40; i++) {
+      x.addSymlinks(
+          SymlinkNode.newBuilder()
+              .setName("link" + i)
+              .setTarget(i == 39 ? "real" : "link" + (i + 1)));
+    }
+    x.addFiles(
+        FileNode.newBuilder()
+            .setName("real")
+            .setDigest(digestUtil.compute("contents".getBytes(UTF_8))));
+    var repo = PathFragment.create("/output_base/external/repo");
+
+    injectAndMaterialize(
+        fs,
+        PathFragment.create("/output_base/external"),
+        overlayFs -> overlayFs.ensureSubtreeMaterialized(repo.getChild("public")),
+        Directory.newBuilder()
+            .addDirectories(
+                DirectoryNode.newBuilder()
+                    .setName("public")
+                    .setDigest(digestUtil.compute(publicDir)))
+            .addDirectories(
+                DirectoryNode.newBuilder().setName("x").setDigest(digestUtil.compute(x.build()))),
+        publicDir,
+        x.build());
+
+    assertThat(FileSystemUtils.readContent(fs.getPath(repo.getRelative("x/real")), UTF_8))
+        .isEqualTo("contents");
+    assertThat(FileSystemUtils.readContent(fs.getPath(repo.getRelative("public/link0")), UTF_8))
+        .isEqualTo("contents");
   }
 
   @Test
