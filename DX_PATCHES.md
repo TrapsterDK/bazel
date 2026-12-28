@@ -151,6 +151,11 @@ One commit per PR, its head adapted to the base where needed.
 - Redact credential flags in `--announce_rc` output (#33373, fixes #33372).
 - Reduce the per-input cost of Merkle trees (#32679) and reuse external subtrees (#33353),
   reimplemented in one commit; the faster hex encoding and the benchmark of #32679 aren't carried.
+- Compare the paths of path mapped inputs without mapping them again on each comparison (#33588),
+  and reuse the leaf table when flattening a `NestedSet` (#34023, on top of the merged upstream
+  commit 8a1fc7d99e3).
+- Reuse external Merkle subtrees for path mapped spawns too (fork addition, extends #33353). A
+  subtree with a file that is mapped to a different path isn't reused.
 - Run path mapped spawns on Windows in a hard link execroot, the `hardlink-sandbox` strategy
   (#33406, fixes #33405).
 - Resolve each external parent directory once per prefetcher (#33493).
