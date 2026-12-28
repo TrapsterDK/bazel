@@ -317,6 +317,17 @@ java_test(
 )
 
 java_test(
+    name = "SkyframeBuildViewTest",
+    srcs = ["SkyframeBuildViewTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/skyframe:skyframe_core",
+        "//third_party/java/junit",
+        "//third_party/java/mockito",
+        "//third_party/java/truth",
+    ],
+)
+
+java_test(
     name = "SequencedSkyframeExecutorTest",
     timeout = "moderate",
     srcs = ["SequencedSkyframeExecutorTest.java"],

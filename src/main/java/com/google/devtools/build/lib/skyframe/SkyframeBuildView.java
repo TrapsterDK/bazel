@@ -444,7 +444,8 @@ public final class SkyframeBuildView {
             originalConfigurationOptions, newOptions, maxDifferencesToShow);
     if (difference != null
         && additionalConfigurationChangeEvent.isEmpty()
-        && heapHasRoomForAnotherAnalysis(retainAnalysisCacheMaxHeapPercent)) {
+        && heapHasRoomForAnotherAnalysis(
+            retainAnalysisCacheMaxHeapPercent, ManagementFactory.getMemoryMXBean())) {
       eventHandler.handle(Event.info(difference.description() + ", keeping the analysis cache."));
       retainAnalysisCache = true;
       return false;
@@ -481,17 +482,26 @@ public final class SkyframeBuildView {
     return false;
   }
 
-  private static boolean heapHasRoomForAnotherAnalysis(int maxLivePercent) {
+  @VisibleForTesting
+  static boolean heapHasRoomForAnotherAnalysis(int maxLivePercent, MemoryMXBean memory) {
     if (maxLivePercent <= 0) {
       return false;
     }
     if (maxLivePercent >= 100) {
       return true;
     }
-    MemoryMXBean memory = ManagementFactory.getMemoryMXBean();
+    // Used memory includes garbage, so it is an upper bound for live memory. The full collection
+    // that finds the live memory takes seconds on a large heap and is only needed above the limit.
+    if (isHeapUseAtMost(maxLivePercent, memory)) {
+      return true;
+    }
     memory.gc();
+    return isHeapUseAtMost(maxLivePercent, memory);
+  }
+
+  private static boolean isHeapUseAtMost(int percent, MemoryMXBean memory) {
     MemoryUsage heap = memory.getHeapMemoryUsage();
-    return heap.getUsed() <= heap.getMax() / 100 * maxLivePercent;
+    return heap.getUsed() <= heap.getMax() / 100 * percent;
   }
 
   /** Sets the configuration. Not thread-safe. */
