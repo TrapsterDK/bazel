@@ -115,7 +115,12 @@ One commit per PR, its head adapted to the base where needed.
   lock after each hash or deletion.
 - Remote repo contents cache: keep files and symlinks in place while prefetching them (#31442),
   reproduce symlink loops (#31444), only cache repos whose symlinks can be reproduced on the local
-  file system (#31446), don't add repos whose root is a symlink (from #31452).
+  file system (#31446), don't add repos whose root is a symlink (from #31452). Beyond the head of
+  #31444, the fork never treats symlinks at or above the `external` directory as part of a repo,
+  recognizes loops through growing paths, reproduces chains with as many symlinks as any OS follows
+  and plants symlinks to directories with that type.
+  Beyond the head of #31446, the keys of cached repos also depend on whether symlinks to
+  directories are created as junctions, and symlinks are only followed if none leaves the repo.
 - Create the parent directory of a prefetched output symlink (#33004, fixes #33003).
 - Link runfiles directories that aren't on disk yet with junctions on Windows (#31423, closed as
   stale), and replace the links that earlier versions made with the wrong type.
@@ -177,7 +182,10 @@ One commit per PR, its head adapted to the base where needed.
   (#33661).
 - Follow symlinks from native repos into cached repos in the overlay (#31497, fixes #32346), on
   the `hasExactSymlinkTarget` API of 10.0.0rc4, which the fork keeps beside the base's
-  `readSymbolicLinkRaw`.
+  `readSymbolicLinkRaw`. Unlike the PR, which compares node IDs, the fork resolves such paths
+  itself, component by component like the OS does, also through symlinks outside the `external`
+  directory, and materializes every cached repo on the way. It also handles other spellings on
+  case-insensitive file systems, file copies, special files and extended attributes.
 - Wait for materializations that outlive their callers before deleting a repo (#33734, fixes
   #33733). Without it, refetching a repo can fail with "Directory not empty", or leave a marker file
   behind that makes a deleted repo count as up to date.
