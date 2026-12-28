@@ -117,9 +117,6 @@ One commit per PR, its head adapted to the base where needed.
   reproduce symlink loops (#31444), only cache repos whose symlinks can be reproduced on the local
   file system (#31446), don't add repos whose root is a symlink (from #31452).
 - Create the parent directory of a prefetched output symlink (#33004, fixes #33003).
-- Add `--incompatible_unconditional_select_none_uses_attr_default`, off by default: an attribute set
-  to `select({"//conditions:default": None})` then gets its own default, not the one of its type
-  (#33327, fixes #33305).
 - Link runfiles directories that aren't on disk yet with junctions on Windows (#31423, closed as
   stale), and replace the links that earlier versions made with the wrong type.
 - Recreate directories of empty tree artifacts on action cache hits (#32474).
@@ -151,9 +148,6 @@ One commit per PR, its head adapted to the base where needed.
   reimplemented in one commit; the faster hex encoding and the benchmark of #32679 aren't carried.
 - Run path mapped spawns on Windows in a hard link execroot, the `hardlink-sandbox` strategy
   (#33406, fixes #33405).
-- Reuse the hard link tree of an earlier spawn with the same mnemonic in the `hardlink-sandbox`
-  strategy, so that only the inputs that differ are linked again. Part of
-  `--reuse_sandbox_directories`. Goes on top of #33406; `HardlinkSandboxStash.java`.
 - Resolve each external parent directory once per prefetcher (#33493).
 - Only mark repo contents cache entries as used in commands that analyze (#33448), adapted to the
   entry leases of #33172.
@@ -350,8 +344,7 @@ Filed upstream:
   (devhusdk/bazel run 51320105033).
 
 - Don't hold a Skyframe thread while a repo waits for a download (#33853, issue #33852).
-  `--experimental_max_background_repo_downloads` limits how many downloads run without one; 0 turns
-  this off.
+  At most 256 fetches wait without one.
 - Log source directories from their metadata in the compact execution log (#33833), instead of
   reading and digesting all their files again on the thread of the first action that uses them. For
   that, Bazel now also keeps the digests of files that the remote repo contents cache has in memory.
@@ -677,6 +670,11 @@ Filed upstream:
   #34006). With `--lockfile_mode=error` and an outdated lockfile entry of a module extension, they
   exited with 2, not 48 as `build` does, and `mod` exited with 37 if the hash of a registry file was
   missing or a registry couldn't be reached. Adapted: the tests also run `mod tidy --diff`.
+- Apply the entries of a git-style patch that have no chunk (#34052, issue #34051): deletions of
+  empty files and those written by `git diff --irreversible-delete`, which were skipped, and added
+  empty files, which failed. Also handles spaces and git's quoting in the paths of all entries.
+- Fail on binary changes and copies in a git-style patch, which aren't supported, instead of
+  skipping them (#34054, issue #34053). Goes on top of #34052.
 
 Not filed yet:
 
@@ -708,10 +706,6 @@ Not filed yet:
   a disk within one command. Goes on top of the patch for #33899.
 - Write labels, target patterns, packages and primary outputs to the build event protocol as Unicode.
   Non-ASCII names were encoded twice.
-- Delete the file for a git patch entry that deletes it without a hunk (an empty file, or
-  `git diff --irreversible-delete`), and fail for a binary entry. Both were skipped without an error.
-- On Windows, enable `--windows_enable_symlinks` if the flag isn't set and the client can create a
-  file symlink.
 - Keep the repo contents cache entries of a `bazel run` command until its program has exited. The
   client takes over the lock of the command's lease and the program inherits it, so garbage
   collection no longer has to guess from the last use of an entry how long a program needs it. A
@@ -748,15 +742,6 @@ Kept until the base has the upstream fix, which needs master code that the base 
   has uploaded the files again; without uploads, it fetches the repo until it exits. #30451 has the
   same check, by repo name. Unlike #33001, this adds no request to a cache hit. Drop it together with
   the patch above.
-- Load all Starlark flags of a command together, so flags in different repos share one fetch
-  round (devhusdk/bazel#119, events fix devhusdk/bazel#121). bazelbuild/bazel#33354 from another
-  author parses them in one Skyframe evaluation, and #33661 keeps that rejecting flags from
-  packages with errors. #33354 doesn't apply cleanly to the base either; take it instead of this
-  once the base has it. On GitHub runners (devhusdk/bazel run 50688957536, 7
-  interleaved runs, 6 rule sets, `build --nobuild`), cold median wall time is 19.8 s on master,
-  16.0 s with this and 16.2 s with #33354 on Windows, and 8.55 s, 7.41 s and 7.39 s on Linux.
-  Warm: 18.2 s, 15.9 s and 15.2 s on Windows; 8.36 s, 7.06 s and 7.17 s on Linux. This and #33354
-  are within the noise of each other.
 
 Dropped in dx6, with what replaces them:
 
@@ -779,6 +764,15 @@ Dropped in dx6, with what replaces them:
   tens of GB.
 
 ## Dropped on 10.0
+
+Dropped after dx15:
+
+- Load all Starlark flags of a command together, so that flags in different repos share one fetch
+  round: bazelbuild/bazel#33354 from another author does the same. It doesn't apply cleanly to the
+  base, so until the base has it, each flag waits for its own fetches again. On GitHub runners
+  (devhusdk/bazel run 50688957536, 7 interleaved runs, 6 rule sets, `build --nobuild`), cold median
+  wall time was 19.8 s on master, 16.0 s with the patch and 16.2 s with #33354 on Windows, and
+  8.55 s, 7.41 s and 7.39 s on Linux.
 
 Carried on 9.4.0-dxN, not here:
 
@@ -805,5 +799,5 @@ Carried on 9.4.0-dxN, not here:
   recheck after a long wait, refusing cached downloads, the disk cache write limit, the remote repo
   contents cache request and upload limits, reuse of remote repo contents cache hits in memory
   without another lookup once Skyframe dropped its state, and their storage in the local repo
-  contents cache and disk cache, and concurrent `xcode_configure` queries (moved to
-  apple_support#722).
+  contents cache and disk cache, hardlink-sandbox execroot reuse, and concurrent `xcode_configure`
+  queries (moved to apple_support#722).

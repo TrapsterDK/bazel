@@ -59,15 +59,6 @@ public final class SpawnRunnerTestUtil {
     public boolean prefetchCalled;
     public boolean lockOutputFilesCalled;
 
-    /** Whether another strategy already has the lock of the output files. */
-    public boolean cancelled;
-
-    /** Must differ between the spawns of a runner that keeps sandboxes. */
-    public int id;
-
-    /** Returns no metadata by default. */
-    public InputMetadataProvider inputMetadataProvider = mock(InputMetadataProvider.class);
-
     private final Spawn spawn;
     private final Duration timeout;
     private final FileOutErr fileOutErr;
@@ -88,7 +79,7 @@ public final class SpawnRunnerTestUtil {
 
     @Override
     public int getId() {
-      return id;
+      return 0;
     }
 
     @Override
@@ -112,9 +103,6 @@ public final class SpawnRunnerTestUtil {
     public void lockOutputFiles(int exitCode, String errorMessage, FileOutErr outErr)
         throws InterruptedException {
       lockOutputFilesCalled = true;
-      if (cancelled) {
-        throw new InterruptedException();
-      }
     }
 
     @Override
@@ -124,7 +112,7 @@ public final class SpawnRunnerTestUtil {
 
     @Override
     public InputMetadataProvider getInputMetadataProvider() {
-      return inputMetadataProvider;
+      return mock(InputMetadataProvider.class);
     }
 
     @Override

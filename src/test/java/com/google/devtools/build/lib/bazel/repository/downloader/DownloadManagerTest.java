@@ -34,7 +34,9 @@ public class DownloadManagerTest {
 
   @Test
   public void yieldPermit_isFreeAgainWhenDownloadEnds() {
-    downloadManager.setMaxBackgroundDownloads(1);
+    for (int i = 0; i < DownloadManager.MAX_YIELDED_FETCHES - 1; i++) {
+      assertThat(downloadManager.tryAcquireYieldPermit(SettableFuture.create())).isTrue();
+    }
     SettableFuture<Path> succeeding = SettableFuture.create();
     SettableFuture<Path> failing = SettableFuture.create();
     SettableFuture<Path> cancelled = SettableFuture.create();

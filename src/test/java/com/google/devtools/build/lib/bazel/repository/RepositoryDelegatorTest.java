@@ -759,10 +759,6 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
 
   /** Lets repo rules and module extensions download files that contain a BUILD file's text. */
   private void setDownloader(DownloadBody body) {
-    setDownloader(body, /* maxBackgroundDownloads= */ 256);
-  }
-
-  private void setDownloader(DownloadBody body, int maxBackgroundDownloads) {
     Downloader downloader =
         (urls,
             headers,
@@ -780,7 +776,6 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
     DownloadManager downloadManager =
         new DownloadManager(
             new DownloadCache(), downloader, new HttpDownloader(), new StoredEventHandler());
-    downloadManager.setMaxBackgroundDownloads(maxBackgroundDownloads);
     delegatorFunction.setDownloadManager(downloadManager);
     singleExtensionEvalFunction.setDownloadManager(downloadManager);
   }
@@ -973,11 +968,13 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
     }
   }
 
-  /** Fetches repos with one thread and returns how many downloads were running at once. */
-  private int countDownloadsAtTheSameTime(int maxBackgroundDownloads, int expected)
-      throws Exception {
-    ImmutableList<SkyKey> keys = defineDownloadingRepos(3 * expected);
-    CountDownLatch started = new CountDownLatch(expected);
+  @Test
+  public void download_oneThread_limitsDownloads() throws Exception {
+    // Once no more fetch may wait without a thread, the only thread waits for one more download,
+    // and so can its spare.
+    int limit = DownloadManager.MAX_YIELDED_FETCHES + 1;
+    ImmutableList<SkyKey> keys = defineDownloadingRepos(limit + 50);
+    CountDownLatch started = new CountDownLatch(limit);
     AtomicInteger running = new AtomicInteger();
     AtomicInteger maxRunning = new AtomicInteger();
     setDownloader(
@@ -987,24 +984,12 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
           // Gives a download over the limit the time to start.
           Thread.sleep(100);
           running.decrementAndGet();
-        },
-        maxBackgroundDownloads);
+        });
 
-    assertThat(evaluateWithOneThread(keys).hasError()).isFalse();
-    return maxRunning.get();
-  }
+    EvaluationResult<SkyValue> result = evaluateWithOneThread(keys);
 
-  @Test
-  public void download_oneThread_limitsDownloads() throws Exception {
-    // Once the limit is reached, the only thread waits for one more download, and so can its spare.
-    assertThat(countDownloadsAtTheSameTime(/* maxBackgroundDownloads= */ 4, /* expected= */ 5))
-        .isIn(Range.closed(5, 6));
-  }
-
-  @Test
-  public void download_oneThread_noBackgroundDownloads_holdsThread() throws Exception {
-    assertThat(countDownloadsAtTheSameTime(/* maxBackgroundDownloads= */ 0, /* expected= */ 1))
-        .isAtMost(2);
+    assertThat(result.hasError()).isFalse();
+    assertThat(maxRunning.get()).isIn(Range.closed(limit, limit + 1));
   }
 
   /** What a program does that a repo rule executes. */

@@ -354,7 +354,6 @@ public class BazelRepositoryModule extends BlazeModule {
     if (repoOptions != null) {
       downloadManager.setDisableDownload(repoOptions.getDisableDownload());
       requireRepoExtensionMetadataMode = repoOptions.getRequireRepoExtensionMetadata();
-      downloadManager.setMaxBackgroundDownloads(repoOptions.getMaxBackgroundRepoDownloads());
       if (repoOptions.getRepositoryDownloaderRetries() >= 0) {
         downloadManager.setRetries(repoOptions.getRepositoryDownloaderRetries());
       }

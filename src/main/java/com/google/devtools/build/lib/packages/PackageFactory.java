@@ -237,8 +237,6 @@ public final class PackageFactory {
         starlarkSemantics.getBool(BuildLanguageOptions.INCOMPATIBLE_NO_IMPLICIT_FILE_EXPORT),
         starlarkSemantics.getBool(
             BuildLanguageOptions.INCOMPATIBLE_SIMPLIFY_UNCONDITIONAL_SELECTS_IN_RULE_ATTRS),
-        starlarkSemantics.getBool(
-            BuildLanguageOptions.INCOMPATIBLE_UNCONDITIONAL_SELECT_NONE_USES_ATTR_DEFAULT),
         starlarkSemantics.getBool(BuildLanguageOptions.INCOMPATIBLE_SYMBOLIC_MACRO_STRICT_ATTRS),
         repositoryMapping,
         cpuBoundSemaphore,
@@ -271,8 +269,6 @@ public final class PackageFactory {
         starlarkSemantics.getBool(BuildLanguageOptions.INCOMPATIBLE_NO_IMPLICIT_FILE_EXPORT),
         starlarkSemantics.getBool(
             BuildLanguageOptions.INCOMPATIBLE_SIMPLIFY_UNCONDITIONAL_SELECTS_IN_RULE_ATTRS),
-        starlarkSemantics.getBool(
-            BuildLanguageOptions.INCOMPATIBLE_UNCONDITIONAL_SELECT_NONE_USES_ATTR_DEFAULT),
         starlarkSemantics.getBool(BuildLanguageOptions.INCOMPATIBLE_SYMBOLIC_MACRO_STRICT_ATTRS),
         cpuBoundSemaphore,
         packageOverheadEstimator,
@@ -309,8 +305,6 @@ public final class PackageFactory {
         starlarkSemantics.getBool(BuildLanguageOptions.INCOMPATIBLE_NO_IMPLICIT_FILE_EXPORT),
         starlarkSemantics.getBool(
             BuildLanguageOptions.INCOMPATIBLE_SIMPLIFY_UNCONDITIONAL_SELECTS_IN_RULE_ATTRS),
-        starlarkSemantics.getBool(
-            BuildLanguageOptions.INCOMPATIBLE_UNCONDITIONAL_SELECT_NONE_USES_ATTR_DEFAULT),
         starlarkSemantics.getBool(BuildLanguageOptions.INCOMPATIBLE_SYMBOLIC_MACRO_STRICT_ATTRS),
         repositoryMapping,
         cpuBoundSemaphore,
@@ -342,8 +336,6 @@ public final class PackageFactory {
         parentIdentifier,
         starlarkSemantics.getBool(
             BuildLanguageOptions.INCOMPATIBLE_SIMPLIFY_UNCONDITIONAL_SELECTS_IN_RULE_ATTRS),
-        starlarkSemantics.getBool(
-            BuildLanguageOptions.INCOMPATIBLE_UNCONDITIONAL_SELECT_NONE_USES_ATTR_DEFAULT),
         starlarkSemantics.getBool(BuildLanguageOptions.INCOMPATIBLE_SYMBOLIC_MACRO_STRICT_ATTRS),
         cpuBoundSemaphore,
         packageOverheadEstimator,
