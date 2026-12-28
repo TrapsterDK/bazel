@@ -236,11 +236,13 @@ One commit per PR, its head adapted to the base where needed.
   target, so its cached result was hardly ever reused. Now it holds only the attributes its function
   reads from `attr`; for a function that passes `attr` on, still all of them. An attribute
   transition also holds all of them if any value it reads isn't a string or a boolean.
-- Make source directory metadata independent of its location (#33792, fixes #33773). A source
-  directory and its only subdirectory had equal metadata, so two actions that were prepared at the
-  same time could swap their subtrees and store results under the wrong remote and disk cache keys.
-  The kind of each entry is hashed too, so that a file isn't taken for a symlink to an empty
-  directory whose digest matches it.
+- Never share an ongoing Merkle tree computation between source directories at different paths
+  (#33792, fixes #33773). A source directory and its only subdirectory have equal metadata, as do
+  directories with the same mtime when source directories aren't tracked, so two actions that were
+  prepared at the same time could swap their subtrees and store results under the wrong remote and
+  disk cache keys. The digest of a source directory is the one that upstream computes. Up to dx14 the
+  fork changed it instead, which missed a symlink inside the directory that was pointed at another
+  directory with the same contents.
 - Write the source directories of repos kept in memory to disk once per command instead of once per
   local action (#32153, fixes #32416). Ported without its symlink part, which the fork's own check
   in `plantSymlink` covers. The fork's follow-up commit makes the write hold the materialization

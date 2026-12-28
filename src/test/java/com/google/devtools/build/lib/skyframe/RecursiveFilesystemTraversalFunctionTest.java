@@ -719,13 +719,14 @@ public final class RecursiveFilesystemTraversalFunctionTest extends FoundationTe
     linkArtifact.getPath().createSymbolicLink(linkTarget);
     childOf(targetArtifact, "empty_dir").asPath().createDirectoryAndParents();
 
-    // Expect the directory as if it was a child of the symlink, not of the actual directory.
+    // Unlike files, expect the actual directory: its path is the only trace of where the symlink
+    // points in the digest of a source directory.
     traverseAndAssertFiles(
         fileLikeRoot(
             sourceArtifact("dir"), /* strictOutput= */ false, /* emitEmptyDirectoryNodes= */ true),
         symlinkToDirectory(
             rootedPath(targetArtifact), rootedPath(linkArtifact), linkTarget, EMPTY_METADATA),
-        ResolvedFileFactory.directory(childOf(linkArtifact, "empty_dir")));
+        ResolvedFileFactory.directory(childOf(targetArtifact, "empty_dir")));
   }
 
   @Test

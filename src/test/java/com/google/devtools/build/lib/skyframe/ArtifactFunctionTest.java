@@ -166,25 +166,6 @@ public class ArtifactFunctionTest extends ArtifactFunctionTestCase {
   }
 
   @Test
-  public void sourceDirectoriesWithSameContents_haveEqualMetadata() throws Throwable {
-    writeFile(root.getRelative("first/dir/sub/file"), "content");
-    root.getRelative("first/dir/empty").createDirectoryAndParents();
-    writeFile(root.getRelative("second/dir/sub/file"), "content");
-    root.getRelative("second/dir/empty").createDirectoryAndParents();
-
-    assertThat(evaluateArtifactValue(createSourceArtifact("first/dir")))
-        .isEqualTo(evaluateArtifactValue(createSourceArtifact("second/dir")));
-  }
-
-  @Test
-  public void sourceDirectoryAndItsOnlySubdirectory_haveDifferentMetadata() throws Throwable {
-    writeFile(root.getRelative("dir/sub/file"), "content");
-
-    assertThat(evaluateArtifactValue(createSourceArtifact("dir")))
-        .isNotEqualTo(evaluateArtifactValue(createSourceArtifact("dir/sub")));
-  }
-
-  @Test
   public void sourceDirectoryWithSymlinkToOutsideEmptyDirectory_hasMetadata() throws Throwable {
     root.getRelative("outside/empty").createDirectoryAndParents();
     root.getRelative("dir").createDirectory();
@@ -200,30 +181,43 @@ public class ArtifactFunctionTest extends ArtifactFunctionTestCase {
   }
 
   @Test
-  public void sourceDirectoriesWithSymlinksToDirectoriesWithSameContents_haveEqualMetadata()
-      throws Throwable {
-    for (String prefix : ImmutableList.of("first", "second")) {
-      writeFile(root.getRelative(prefix + "/real/file"), "content");
-      root.getRelative(prefix + "/real/empty").createDirectoryAndParents();
-      root.getRelative(prefix + "/dir").createDirectoryAndParents();
-      root.getRelative(prefix + "/dir/link").createSymbolicLink(PathFragment.create("../real"));
+  public void sourceDirectoryWithRetargetedSymlink_hasDifferentMetadata() throws Throwable {
+    var digests = new ArrayList<byte[]>();
+    for (String version : ImmutableList.of("v1", "v2")) {
+      // Replaces the file system and the evaluator.
+      baseSetUp();
+      for (String target : ImmutableList.of("v1", "v2")) {
+        writeFile(root.getRelative(target + "/include/header"), "#include \"../config\"");
+        root.getRelative(target + "/include/empty").createDirectoryAndParents();
+        writeFile(root.getRelative(target + "/config"), target);
+      }
+      root.getRelative("sdk").createDirectoryAndParents();
+      // The targets have the same contents, but an action that follows the symlink can tell them
+      // apart by what is next to them.
+      root.getRelative("sdk/include")
+          .createSymbolicLink(PathFragment.create("../" + version + "/include"));
+
+      digests.add(
+          ((FileArtifactValue) evaluateArtifactValue(createSourceArtifact("sdk"))).getDigest());
     }
 
-    assertThat(evaluateArtifactValue(createSourceArtifact("first/dir")))
-        .isEqualTo(evaluateArtifactValue(createSourceArtifact("second/dir")));
+    assertThat(digests.get(1)).isNotEqualTo(digests.get(0));
   }
 
   @Test
-  public void sourceDirectoriesWithFileAndSymlinkToEmptyDirectory_haveDifferentMetadata()
-      throws Throwable {
-    root.getRelative("first/empty").createDirectoryAndParents();
-    root.getRelative("first/dir").createDirectoryAndParents();
-    root.getRelative("first/dir/x").createSymbolicLink(PathFragment.create("../empty"));
-    // The digest of a file with these contents equals the one of a symlink to an empty directory.
-    writeFile(root.getRelative("second/dir/x"), "DirectoryFileStateValue");
+  public void emptySourceDirectory_digestDiffersFromThatOfSmallFile() throws Throwable {
+    // The action cache only compares digests, so replacing a directory with a file goes unnoticed
+    // if they are equal.
+    root.getRelative("dir").createDirectoryAndParents();
 
-    assertThat(evaluateArtifactValue(createSourceArtifact("first/dir")))
-        .isNotEqualTo(evaluateArtifactValue(createSourceArtifact("second/dir")));
+    var digest =
+        ((FileArtifactValue) evaluateArtifactValue(createSourceArtifact("dir"))).getDigest();
+
+    for (int length = 0; length <= 4; length++) {
+      assertThat(digest)
+          .isNotEqualTo(
+              DigestHashFunction.SHA256.getHashFunction().hashBytes(new byte[length]).asBytes());
+    }
   }
 
   @Test
