@@ -687,6 +687,9 @@ Filed upstream:
   its place in the worker pool stayed in use, so with `--keep_going` the other actions had to do
   without them. If the request was waiting in the queue, the action that had just released its
   resources got the error, and the others in the queue could wait forever.
+- Don't discard a worker that started and finished its first action while Bazel collected the worker
+  metrics (still to be filed). It was missing from the measurement, so Bazel took it for dead
+  (`KILLED_UNKNOWN`) and killed it the next time it was returned or borrowed.
 - On macOS and the BSDs, check whether the server itself still runs, not its process group (#34009,
   issue #34008). Processes that the server started, such as a daemon of a workspace status command,
   stay in that group, so the client waited 60 seconds for a server that was gone. After a crash, the
