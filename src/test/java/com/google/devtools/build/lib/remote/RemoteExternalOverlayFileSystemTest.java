@@ -1858,6 +1858,30 @@ public final class RemoteExternalOverlayFileSystemTest {
   }
 
   @Test
+  public void read_symlinkWithOtherSpelling_reachesCachedRepoOnInsensitiveFileSystem()
+      throws Exception {
+    for (var insensitive : new boolean[] {true, false}) {
+      var nativeFs =
+          new InMemoryFileSystem(DigestHashFunction.SHA256) {
+            @Override
+            public boolean mayBeCaseOrNormalizationInsensitive() {
+              return insensitive;
+            }
+          };
+      var overlay = newOverlayWithDataFile(nativeFs);
+      try {
+        var link = nativeFs.getPath(EXTERNAL_ROOT.getRelative("native/link"));
+        link.getParentDirectory().createDirectoryAndParents();
+        link.createSymbolicLink(PathFragment.create("../repo/DIR/Data"));
+
+        assertThat(overlay.getPath(link.asFragment()).exists()).isEqualTo(insensitive);
+      } finally {
+        overlay.afterCommand();
+      }
+    }
+  }
+
+  @Test
   public void readSymbolicLinkRaw_throughSymlinkIntoCachedRepo() throws Exception {
     var nativeFs = new InMemoryFileSystem(DigestHashFunction.SHA256);
     var overlay = newOverlayWithDataFile(nativeFs);

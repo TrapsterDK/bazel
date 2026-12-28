@@ -51,6 +51,7 @@ import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.OS;
+import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.vfs.DetailedIOException;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Dirent;
@@ -76,6 +77,7 @@ import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.channels.SeekableByteChannel;
+import java.text.Normalizer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -84,6 +86,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -1124,6 +1127,7 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
         FileSystem fs = fsForPath(current);
         if (fs == externalFs) {
           reposInMemory.add(current.getSegment(externalDirectorySegmentCount));
+          current = withSpellingInMemory(current);
         }
         if (remaining.isEmpty() && !followLast) {
           break;
@@ -1162,6 +1166,30 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
       // The path doesn't resolve at all, which its own backing file system reports.
       return null;
     }
+  }
+
+  /**
+   * Returns the given path, whose parent is a directory in a repo served from memory, with the
+   * spelling of its last segment in that repo if the native file system may consider the two
+   * equivalent.
+   */
+  private PathFragment withSpellingInMemory(PathFragment path) throws IOException {
+    if (!nativeFs.mayBeCaseOrNormalizationInsensitive()
+        || externalFs.exists(path, /* followSymlinks= */ false)) {
+      return path;
+    }
+    PathFragment parent = path.getParentDirectory();
+    String folded = foldCaseAndNormalization(path.getBaseName());
+    return externalFs.getDirectoryEntries(parent).stream()
+        .filter(name -> foldCaseAndNormalization(name).equals(folded))
+        .findFirst()
+        .map(parent::getChild)
+        .orElse(path);
+  }
+
+  private static String foldCaseAndNormalization(String name) {
+    return Normalizer.normalize(StringEncoding.internalToUnicode(name), Normalizer.Form.NFC)
+        .toLowerCase(Locale.ROOT);
   }
 
   private FileSystem fsForPath(PathFragment path) {
