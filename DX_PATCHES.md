@@ -699,6 +699,10 @@ Not filed yet:
   `--repo_contents_cache`, also if the cache is disabled now, so that another server's garbage
   collection keeps them while a command uses them. An entry in a cache that can't be locked, such as
   a read-only one, is used without a lease. Belongs to #33172.
+- Let waiting build actions go before waiting tests: local tests that wait for resources only get
+  what the waiting build actions leave. In a CI build with 4 CPUs, tests for 2 CPUs took every slot
+  while 223 to 901 other actions waited, some for 45 minutes, and what depended on them came after
+  all tests. Independent of #33858.
 
 Kept until the base has the upstream fix, which needs master code that the base lacks:
 
