@@ -157,6 +157,8 @@ One commit per PR, its head adapted to the base where needed.
   commit 8a1fc7d99e3).
 - Reuse external Merkle subtrees for path mapped spawns too (fork addition, extends #33353). A
   subtree with a file that is mapped to a different path isn't reused.
+  The garbage collector drops unused subtrees when the heap fills up, instead of the fixed limit of
+  #33353.
 - Run path mapped spawns on Windows in a hard link execroot, the `hardlink-sandbox` strategy
   (#33406, fixes #33405).
 - Resolve each external parent directory once per prefetcher (#33493).

@@ -193,13 +193,12 @@ public final class MerkleTreeComputer {
   private final TaskDeduplicator<InFlightCacheKey, InFlightAttributes, MerkleTree.RootOnly>
       inFlightComputations = new TaskDeduplicator<>();
   private final AtomicLong inFlightComputationSequence = new AtomicLong();
-  // Cache keys retain file metadata, so bound them by input count and the command lifetime.
-  private final Cache<ExternalSubtreeKey, MerkleTree.RootOnly> externalSubtreeCache =
-      Caffeine.newBuilder()
-          .maximumWeight(8_000_000)
-          .<ExternalSubtreeKey, MerkleTree.RootOnly>weigher(
-              (key, root) -> 1 + key.inputs.length / 2)
-          .build();
+  // The number of distinct subtrees grows with the build and each entry retains an array of all of
+  // its inputs, so let the garbage collector drop the least recently used ones when the heap fills
+  // up. The inputs are part of the value since keys remain strongly reachable for a while after
+  // their value has been collected.
+  private final Cache<ExternalSubtreeKey, ExternalSubtree> externalSubtreeCache =
+      Caffeine.newBuilder().softValues().build();
 
   public MerkleTreeComputer(
       DigestUtil digestUtil,
@@ -433,37 +432,33 @@ public final class MerkleTreeComputer {
     }
   }
 
-  /** Paths compare by value, while immutable file metadata compares by identity. */
-  private static final class ExternalSubtreeKey {
-    private final PathFragment directory;
-    private final Object[] inputs;
-    private final int hash;
+  /**
+   * Identifies the inputs of an {@link ExternalSubtree} by their hash only. Different inputs can
+   * thus have the same key.
+   */
+  private record ExternalSubtreeKey(PathFragment directory, int inputCount, int inputsHash) {}
 
-    ExternalSubtreeKey(PathFragment directory, Object[] inputs) {
-      this.directory = directory;
-      this.inputs = inputs;
-      int hash = directory.hashCode();
+  /**
+   * A subtree with the inputs it was computed from.
+   *
+   * @param inputs the exec path of each input, followed by its metadata
+   */
+  private record ExternalSubtree(Object[] inputs, MerkleTree.RootOnly root) {
+    static ExternalSubtreeKey key(PathFragment directory, Object[] inputs) {
+      int hash = 0;
       for (int i = 0; i < inputs.length; i += 2) {
         hash = 31 * (31 * hash + inputs[i].hashCode()) + System.identityHashCode(inputs[i + 1]);
       }
-      this.hash = hash;
+      return new ExternalSubtreeKey(directory, inputs.length / 2, hash);
     }
 
-    @Override
-    public int hashCode() {
-      return hash;
-    }
-
-    @Override
-    public boolean equals(Object obj) {
-      if (!(obj instanceof ExternalSubtreeKey other)
-          || hash != other.hash
-          || !directory.equals(other.directory)
-          || inputs.length != other.inputs.length) {
+    /** Paths compare by value, while immutable file metadata compares by identity. */
+    boolean hasInputs(Object[] otherInputs) {
+      if (inputs.length != otherInputs.length) {
         return false;
       }
       for (int i = 0; i < inputs.length; i += 2) {
-        if (!inputs[i].equals(other.inputs[i]) || inputs[i + 1] != other.inputs[i + 1]) {
+        if (!inputs[i].equals(otherInputs[i]) || inputs[i + 1] != otherInputs[i + 1]) {
           return false;
         }
       }
@@ -512,21 +507,21 @@ public final class MerkleTreeComputer {
       }
       var inputs = sortedInputs.subList(start, end);
       var sourceArtifactMetadata = new SourceArtifactMetadata(inputs.size());
-      var key =
-          externalSubtreeKey(
-              directory,
+      var subtreeInputs =
+          externalSubtreeInputs(
               inputs,
               mappedPaths.subList(start, end),
               metadataProvider,
               sourceArtifactMetadata);
-      if (key == null) {
+      if (subtreeInputs == null) {
         if (collapsed != null) {
           collapsed.addAll(inputs);
         }
       } else {
-        var root = externalSubtreeCache.getIfPresent(key);
-        if (root == null) {
-          root =
+        var key = ExternalSubtree.key(directory, subtreeInputs);
+        var subtree = externalSubtreeCache.getIfPresent(key);
+        if (subtree == null || !subtree.hasInputs(subtreeInputs)) {
+          var root =
               buildWithPrecomputedSubTrees(
                       ImmutableMap.of(),
                       Lists.transform(
@@ -538,13 +533,14 @@ public final class MerkleTreeComputer {
                       pathResolver,
                       BlobPolicy.DISCARD)
                   .root();
-          externalSubtreeCache.put(key, root);
+          subtree = new ExternalSubtree(subtreeInputs, root);
+          externalSubtreeCache.put(key, subtree);
         }
         if (collapsed == null) {
           collapsed = new ArrayList<>(sortedInputs.size());
           collapsed.addAll(sortedInputs.subList(0, start));
         }
-        collapsed.add(new PrecomputedDirectory(directory, root));
+        collapsed.add(new PrecomputedDirectory(directory, subtree.root()));
       }
       start = end;
     }
@@ -556,14 +552,13 @@ public final class MerkleTreeComputer {
   }
 
   /**
-   * Returns the cache key for the subtree at {@code directory} or null if it can't be reused.
+   * Returns the inputs that identify an {@link ExternalSubtree} or null if it can't be reused.
    *
    * <p>Only subtrees that path mapping leaves alone are reused. They are thus the same for all
    * spawns, no matter whether and how their paths are mapped.
    */
   @Nullable
-  private static ExternalSubtreeKey externalSubtreeKey(
-      PathFragment directory,
+  private static Object[] externalSubtreeInputs(
       List<ActionInput> inputs,
       List<PathFragment> mappedPaths,
       InputMetadataProvider metadataProvider,
@@ -589,7 +584,7 @@ public final class MerkleTreeComputer {
       refs[2 * i] = artifact.getExecPath();
       refs[2 * i + 1] = metadata;
     }
-    return new ExternalSubtreeKey(directory, refs);
+    return refs;
   }
 
   private static final class PrecomputedDirectory extends BasicActionInput {

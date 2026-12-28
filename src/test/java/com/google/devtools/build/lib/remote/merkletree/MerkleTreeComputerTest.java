@@ -1123,6 +1123,22 @@ public class MerkleTreeComputerTest {
   }
 
   @Test
+  public void externalSubtree_inputsWithSameHash() throws Exception {
+    var metadata = new FakeActionInputFileCache();
+    var first = createSourceFile(metadata, "external/repo/Aa", "content");
+    var second = createSourceFile(metadata, "external/repo/BB", "content");
+    // The paths have the same hash code and the metadata is the same object.
+    assertThat(first.getExecPath().hashCode()).isEqualTo(second.getExecPath().hashCode());
+    metadata.put(second, metadata.getInputMetadata(first));
+    var computer = createMerkleTreeComputer(/* uploader= */ null);
+
+    for (var input : ImmutableList.of(first, second, first)) {
+      var spawn = new SpawnBuilder().withInputs(input).build();
+      assertMatchesRetained(computer, spawn, metadata, buildDiscarded(computer, spawn, metadata));
+    }
+  }
+
+  @Test
   public void externalSubtree_mixedSourceAndGeneratedFilesAreNotCollapsed() throws Exception {
     var metadata = new FakeActionInputFileCache();
     var source = createSourceFile(metadata, "external/repo/include/source.h", "source");
