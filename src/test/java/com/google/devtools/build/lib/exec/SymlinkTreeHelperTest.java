@@ -93,12 +93,7 @@ public final class SymlinkTreeHelperTest {
     Path inputManifestPath = execRoot.getRelative("foo.runfiles_manifest");
     Path outputManifestPath = execRoot.getRelative("foo.runfiles/MANIFEST");
     SymlinkTreeHelper helper =
-        new SymlinkTreeHelper(
-            inputManifestPath,
-            outputManifestPath,
-            treeRoot,
-            WORKSPACE_NAME,
-            new SharedRunfilesCopies(execRoot.getChild("copies")));
+        new SymlinkTreeHelper(inputManifestPath, outputManifestPath, treeRoot, WORKSPACE_NAME);
 
     Artifact file = ActionsTestUtil.createArtifact(outputRoot, "file");
     Artifact symlink = ActionsTestUtil.createUnresolvedSymlinkArtifact(outputRoot, "symlink");
@@ -161,8 +156,7 @@ public final class SymlinkTreeHelperTest {
             execRoot.getRelative("foo.runfiles_manifest"),
             treeRoot.getRelative("MANIFEST"),
             treeRoot,
-            WORKSPACE_NAME,
-            new SharedRunfilesCopies(execRoot.getChild("copies")));
+            WORKSPACE_NAME);
 
     // None of the targets exist, as if they were all remote.
     ArtifactRoot sourceRoot = ArtifactRoot.asSourceRoot(Root.fromPath(fs.getPath("/src")));
@@ -236,12 +230,7 @@ public final class SymlinkTreeHelperTest {
     Path inputManifestPath = execRoot.getRelative("foo.runfiles_manifest");
     Path outputManifestPath = execRoot.getRelative("foo.runfiles/MANIFEST");
     SymlinkTreeHelper helper =
-        new SymlinkTreeHelper(
-            inputManifestPath,
-            outputManifestPath,
-            treeRoot,
-            WORKSPACE_NAME,
-            new SharedRunfilesCopies(execRoot.getChild("copies")));
+        new SymlinkTreeHelper(inputManifestPath, outputManifestPath, treeRoot, WORKSPACE_NAME);
     assertThat(helper.requiresExistingFileTargets()).isEqualTo(!supportsSymlinks);
 
     Artifact file = ActionsTestUtil.createArtifact(outputRoot, "file");
@@ -281,11 +270,7 @@ public final class SymlinkTreeHelperTest {
     }
     var helper =
         new SymlinkTreeHelper(
-            execRoot.getChild("manifest"),
-            root.getChild("MANIFEST"),
-            root,
-            WORKSPACE_NAME,
-            new SharedRunfilesCopies(execRoot.getChild("copies")));
+            execRoot.getChild("manifest"), root.getChild("MANIFEST"), root, WORKSPACE_NAME);
     Map<PathFragment, PathFragment> links = new LinkedHashMap<>();
     if (parentFirst) {
       links.put(PathFragment.create("parent"), target.asFragment());
@@ -319,11 +304,7 @@ public final class SymlinkTreeHelperTest {
     root.createSymbolicLink(target.asFragment());
     var helper =
         new SymlinkTreeHelper(
-            execRoot.getChild("manifest"),
-            root.getChild("MANIFEST"),
-            root,
-            WORKSPACE_NAME,
-            new SharedRunfilesCopies(execRoot.getChild("copies")));
+            execRoot.getChild("manifest"), root.getChild("MANIFEST"), root, WORKSPACE_NAME);
     helper.createFilesetSymlinks(Map.of(PathFragment.create("link"), preserved.asFragment()));
 
     assertThat(root.isDirectory(Symlinks.NOFOLLOW)).isTrue();

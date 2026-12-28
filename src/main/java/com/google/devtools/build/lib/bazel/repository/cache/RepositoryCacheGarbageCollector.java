@@ -233,7 +233,7 @@ final class RepositoryCacheGarbageCollector {
   /**
    * Deletes the least recently used entries that aren't in use until they add up to {@code bytes}.
    */
-  void free(long bytes) throws IOException, InterruptedException {
+  void free(long bytes, EntryGuard guard) throws IOException, InterruptedException {
     Path trashDir = root.getChild(DownloadCache.TRASH_PATH);
     trashDir.createDirectoryAndParents();
     if (!trashDir.isDirectory(Symlinks.NOFOLLOW)) {
@@ -257,17 +257,20 @@ final class RepositoryCacheGarbageCollector {
       }
       Path lockPath = DownloadCache.entryLockPath(candidate.dir());
       boolean[] moved = {false};
-      withEntryLock(
-          lockPath,
-          lock -> {
-            Entry current = scanEntry(candidate.dir(), Long.MIN_VALUE);
-            if (current != null
-                && current.lastUse() == candidate.lastUse()
-                && moveToTrash(candidate.dir(), trashDir)) {
-              moved[0] = true;
-              deleteLockFile(lock, lockPath);
-            }
-          });
+      guard.ifUnused(
+          candidate.dir(),
+          () ->
+            withEntryLock(
+                lockPath,
+                lock -> {
+                  Entry current = scanEntry(candidate.dir(), Long.MIN_VALUE);
+                  if (current != null
+                      && current.lastUse() == candidate.lastUse()
+                      && moveToTrash(candidate.dir(), trashDir)) {
+                    moved[0] = true;
+                    deleteLockFile(lock, lockPath);
+                  }
+                }));
       if (moved[0]) {
         freed += candidate.size();
       }
@@ -349,6 +352,16 @@ final class RepositoryCacheGarbageCollector {
             });
       }
     }
+  }
+
+  /** Runs an action on an entry unless this process uses it. */
+  interface EntryGuard {
+    void ifUnused(Path entryDir, EntryAction action) throws IOException, InterruptedException;
+  }
+
+  /** An action on an entry that this process doesn't use. */
+  interface EntryAction {
+    void run() throws IOException, InterruptedException;
   }
 
   /** An action on an entry that runs while its lock is held exclusively. */

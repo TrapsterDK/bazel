@@ -30,7 +30,6 @@ import com.google.devtools.build.lib.exec.BlazeExecutor;
 import com.google.devtools.build.lib.exec.ExecutionOptions;
 import com.google.devtools.build.lib.exec.FileWriteStrategy;
 import com.google.devtools.build.lib.exec.ModuleActionContextRegistry;
-import com.google.devtools.build.lib.exec.SharedRunfilesCopies;
 import com.google.devtools.build.lib.exec.SpawnStrategyRegistry;
 import com.google.devtools.build.lib.exec.SpawnStrategyResolver;
 import com.google.devtools.build.lib.exec.SymlinkTreeStrategy;
@@ -72,10 +71,7 @@ public class TestExecutorBuilder {
         TemplateExpansionContext.class, new LocalTemplateExpansionStrategy(fileWriteStrategy));
     addContext(
         SymlinkTreeActionContext.class,
-        new SymlinkTreeStrategy(
-            /* outputService= */ null,
-            TestConstants.WORKSPACE_NAME,
-            new SharedRunfilesCopies(execRoot.getRelative("_tmp/runfiles"))));
+        new SymlinkTreeStrategy(null, TestConstants.WORKSPACE_NAME));
     addContext(SpawnStrategyResolver.class, new SpawnStrategyResolver());
   }
 

@@ -13,7 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.vfs.util;
 
-import com.google.devtools.build.lib.clock.Clock;
+import com.google.devtools.build.lib.clock.JavaClock;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
@@ -21,7 +21,6 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.SymlinkTargetType;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import java.io.IOException;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * An in-memory file system that can emulate symlinks like WindowsFileSystem does without
@@ -30,25 +29,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * By default, symlinks are supported natively.
  */
 public class EmulatedSymlinksFileSystem extends InMemoryFileSystem {
-  /** Lets edits in quick succession be told apart by their timestamps, as on a real file system. */
-  private static final class IncreasingClock implements Clock {
-    private final AtomicLong millis = new AtomicLong(System.currentTimeMillis());
-
-    @Override
-    public long currentTimeMillis() {
-      return millis.incrementAndGet();
-    }
-
-    @Override
-    public long nanoTime() {
-      return System.nanoTime();
-    }
-  }
-
   private boolean emulateSymlinks = false;
 
   public EmulatedSymlinksFileSystem() {
-    super(new IncreasingClock(), DigestHashFunction.SHA256);
+    super(new JavaClock(), DigestHashFunction.SHA256);
   }
 
   public void setEmulateSymlinks(boolean emulateSymlinks) {
