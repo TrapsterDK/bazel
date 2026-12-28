@@ -734,15 +734,6 @@ Kept until the base has the upstream fix, which needs master code that the base 
   has uploaded the files again; without uploads, it fetches the repo until it exits. #30451 has the
   same check, by repo name. Unlike #33001, this adds no request to a cache hit. Drop it together with
   the patch above.
-- Load all Starlark flags of a command together, so flags in different repos share one fetch
-  round (devhusdk/bazel#119, events fix devhusdk/bazel#121). bazelbuild/bazel#33354 from another
-  author parses them in one Skyframe evaluation, and #33661 keeps that rejecting flags from
-  packages with errors. #33354 doesn't apply cleanly to the base either; take it instead of this
-  once the base has it. On GitHub runners (devhusdk/bazel run 50688957536, 7
-  interleaved runs, 6 rule sets, `build --nobuild`), cold median wall time is 19.8 s on master,
-  16.0 s with this and 16.2 s with #33354 on Windows, and 8.55 s, 7.41 s and 7.39 s on Linux.
-  Warm: 18.2 s, 15.9 s and 15.2 s on Windows; 8.36 s, 7.06 s and 7.17 s on Linux. This and #33354
-  are within the noise of each other.
 
 Dropped in dx6, with what replaces them:
 
@@ -765,6 +756,15 @@ Dropped in dx6, with what replaces them:
   tens of GB.
 
 ## Dropped on 10.0
+
+Dropped after dx15:
+
+- Load all Starlark flags of a command together, so that flags in different repos share one fetch
+  round: bazelbuild/bazel#33354 from another author does the same. It doesn't apply cleanly to the
+  base, so until the base has it, each flag waits for its own fetches again. On GitHub runners
+  (devhusdk/bazel run 50688957536, 7 interleaved runs, 6 rule sets, `build --nobuild`), cold median
+  wall time was 19.8 s on master, 16.0 s with the patch and 16.2 s with #33354 on Windows, and
+  8.55 s, 7.41 s and 7.39 s on Linux.
 
 Carried on 9.4.0-dxN, not here:
 
