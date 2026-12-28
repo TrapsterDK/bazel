@@ -800,6 +800,11 @@ Not filed yet:
 - Report a missing module with the failure code `MODULE_NOT_FOUND` instead of `BAD_MODULE` (branch
   `dx-keep-module-not-found-code`). The error that shows the dependency chain replaced the code. The
   exit code stays 48.
+- Look for tasks to steal in the thread pool of `--experimental_async_execution` only if it has
+  queued tasks (branch `idle-workers-skip-scan-up`). Each of its 5,000 workers looked at all other
+  queues before it went idle. The scan was 1.5% of the samples in a CPU profile of a warm CI build.
+  That is a share of the profile, not a measured saving. #33687 fixes the order of the same scan and
+  will conflict in a small way.
 
 Kept until the base has the upstream fix, which needs master code that the base lacks:
 
