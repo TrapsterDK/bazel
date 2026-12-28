@@ -683,8 +683,7 @@ Not filed yet:
 
 - `--experimental_retain_analysis_cache_max_heap_percent`: when build options change, keep the
   analysis of the earlier options while the heap in use stays below this percentage, instead of
-  discarding it. Returning to the earlier options then reuses it. 0, the default, discards. `cquery`
-  and `aquery` still delete the retained nodes that an edit made dirty.
+  discarding it. Returning to the earlier options then reuses it. 0, the default, discards.
 - `--experimental_coverage_independent_output_paths`: coverage options don't change the output
   directory of configurations that have coverage off, so `build` and `coverage` share their analysis
   and outputs. Instrumented targets get an output directory of their own. With both this and the flag
