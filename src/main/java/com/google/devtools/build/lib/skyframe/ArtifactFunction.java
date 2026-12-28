@@ -401,26 +401,11 @@ public final class ArtifactFunction implements SkyFunction {
     if (value == null) {
       return null;
     }
-    // Hash paths relative to the directory and the kind of each entry so that the metadata
-    // describes the contents of the directory regardless of its location. Symlinks are hashed like
-    // their targets since they are followed when staging the directory. Directories have no digest
-    // since their contents are separate entries.
     Fingerprint fp = new Fingerprint();
     boolean allDigestsKnown = true;
     for (ResolvedFile file : value.getTransitiveFiles().toList()) {
-      fp.addPath(file.getNameInSymlinkTree().relativeTo(path.getRootRelativePath()));
-      int kind =
-          switch (file.getType()) {
-            case DIRECTORY, SYMLINK_TO_DIRECTORY -> 0;
-            case FILE, SYMLINK_TO_FILE -> 1;
-            case DANGLING_SYMLINK, NONEXISTENT -> 2;
-          };
-      fp.addInt(kind);
-      if (kind != 0) {
-        byte[] digest = file.getMetadata().getDigest();
-        fp.addInt(digest.length);
-        fp.addBytes(digest);
-      }
+      fp.addString(file.getNameInSymlinkTree().getPathString());
+      fp.addBytes(file.getMetadata().getDigest());
       allDigestsKnown &= isDirectory(file) || file.getMetadata() instanceof FileArtifactValue;
     }
     return FileArtifactValue.createForDirectoryWithHash(

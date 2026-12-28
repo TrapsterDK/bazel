@@ -667,8 +667,7 @@ public final class RecursiveFilesystemTraversalFunction implements SkyFunction {
     } else {
       root = ResolvedFileFactory.directory(rootInfo.realPath);
       if (traversal.emitEmptyDirectoryNodes() && paths.isEmpty()) {
-        // Below a symlink, the real path differs from the path of the directory in the traversal.
-        paths.add(ResolvedFileFactory.directory(traversal.root().asRootedPath()));
+        paths.add(root);
       }
     }
     return RecursiveFilesystemTraversalValue.of(root, paths.build());
