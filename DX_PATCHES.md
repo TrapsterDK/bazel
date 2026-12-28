@@ -131,7 +131,8 @@ One commit per PR, its head adapted to the base where needed.
 - Skip gcov in `collect_cc_coverage.sh` when there are no `.gcda` files (#33100).
 - Garbage collection for the repository cache; lookups and stores no longer recreate or age
   entries (#33000). A command locks only the entry it reads or writes, so garbage collection
-  doesn't wait for all servers to be idle.
+  doesn't wait for all servers to be idle. The idle delay is that of
+  `--repo_contents_cache_gc_idle_delay`; #33000 and #33989 still have a flag of their own for it.
 - Filter toolchain declarations by requested type (#31046), adapted to the base's
   `--incompatible_restrict_non_root_registrations` (#33581): the key of the registered toolchains
   has both the requested type and the module that owns it. A fork addition follows aliases without a

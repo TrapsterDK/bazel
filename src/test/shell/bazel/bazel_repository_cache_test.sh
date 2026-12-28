@@ -600,7 +600,7 @@ function test_gc_whole_entries() {
 
   bazel build --repository_cache="$repo_cache_dir" \
     --experimental_repository_cache_gc_max_age=7d \
-    --experimental_repository_cache_gc_idle_delay=0 \
+    --repo_contents_cache_gc_idle_delay=0 \
     //:foo >& $TEST_log || fail "Expected build to succeed"
 
   wait_for test ! -e "$old" || fail "Expected $old to be garbage collected"
@@ -632,7 +632,7 @@ time.sleep(3600)
 
   bazel build --repository_cache="$repo_cache_dir" \
     --experimental_repository_cache_gc_max_age=7d \
-    --experimental_repository_cache_gc_idle_delay=0 \
+    --repo_contents_cache_gc_idle_delay=0 \
     //:foo >& $TEST_log || fail "Expected build to succeed"
   wait_for test ! -e "$unused" || fail "Expected $unused to be garbage collected"
   assert_exists "$used/file"
@@ -642,7 +642,7 @@ time.sleep(3600)
 
   bazel build --repository_cache="$repo_cache_dir" \
     --experimental_repository_cache_gc_max_age=7d \
-    --experimental_repository_cache_gc_idle_delay=0 \
+    --repo_contents_cache_gc_idle_delay=0 \
     //:foo >& $TEST_log || fail "Expected build to succeed"
   wait_for test ! -e "$used" || fail "Expected $used to be garbage collected"
 }

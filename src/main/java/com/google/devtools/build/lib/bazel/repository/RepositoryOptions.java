@@ -69,9 +69,9 @@ public abstract class RepositoryOptions extends OptionsBase {
           periodically garbage collected to stay under this size, deleting the least recently used
           ones first. If set in conjunction with `--experimental_repository_cache_gc_max_age`,
           both criteria are applied. Garbage collection occurs in the background once the server
-          has become idle, as determined by `--experimental_repository_cache_gc_idle_delay`, and
-          at the end of a command that has added files. This does not affect the repo contents
-          cache, which has its own garbage collection.
+          has become idle, as determined by `--repo_contents_cache_gc_idle_delay`, and at the end
+          of a command that has added files. This does not affect the repo contents cache, which
+          has its own limits.
           """)
   public abstract long getRepositoryCacheGcMaxSize();
 
@@ -88,27 +88,11 @@ public abstract class RepositoryOptions extends OptionsBase {
           periodically garbage collected to remove those that have not been used for longer than
           this age. If set in conjunction with `--experimental_repository_cache_gc_max_size`, both
           criteria are applied. Garbage collection occurs in the background once the server has
-          become idle, as determined by `--experimental_repository_cache_gc_idle_delay`, and at
-          the end of a command that has added files. This does not affect the repo contents cache,
-          which has its own garbage collection.
+          become idle, as determined by `--repo_contents_cache_gc_idle_delay`, and at the end of a
+          command that has added files. This does not affect the repo contents cache, which has its
+          own limits.
           """)
   public abstract Duration getRepositoryCacheGcMaxAge();
-
-  @Option(
-      name = "experimental_repository_cache_gc_idle_delay",
-      defaultValue = "5m",
-      documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,
-      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
-      metadataTags = {OptionMetadataTag.EXPERIMENTAL},
-      converter = DurationConverter.class,
-      help =
-          """
-          How long the server must remain idle before a garbage collection of the repository cache
-          occurs. To specify the garbage collection policy, set
-          `--experimental_repository_cache_gc_max_size` and/or
-          `--experimental_repository_cache_gc_max_age`.
-          """)
-  public abstract Duration getRepositoryCacheGcIdleDelay();
 
   @Option(
       name = "repo_contents_cache",
@@ -209,7 +193,9 @@ public abstract class RepositoryOptions extends OptionsBase {
       help =
           """
           Specifies the amount of time the server must remain idle before garbage collection happens
-          to the repo contents cache.
+          to the repo contents cache, and to the download cache of `--repository_cache` if
+          `--experimental_repository_cache_gc_max_size` or
+          `--experimental_repository_cache_gc_max_age` is set.
           """)
   public abstract Duration getRepoContentsCacheGcIdleDelay();
 

@@ -389,7 +389,7 @@ public class BazelRepositoryModule extends BlazeModule {
             .createGcIdleTasks(
                 repoOptions.getRepositoryCacheGcMaxSize(),
                 repoOptions.getRepositoryCacheGcMaxAge(),
-                repoOptions.getRepositoryCacheGcIdleDelay())
+                repoOptions.getRepoContentsCacheGcIdleDelay())
             .forEach(env::addIdleTask);
       }
       // Note that the repo contents cache stuff has to happen _after_ the repo cache stuff, because
