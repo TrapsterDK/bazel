@@ -127,6 +127,10 @@ One commit per PR, its head adapted to the base where needed.
 - Create the parent directory of a prefetched output symlink (#33004, fixes #33003).
 - Link runfiles directories that aren't on disk yet with junctions on Windows (#31423, closed as
   stale), and replace the links that earlier versions made with the wrong type.
+- Find inputs that are only known by their metadata when their parent directory is missing locally
+  (#32453, fixes #32451). Action cache hits don't recreate output directories, so symlink actions
+  and inputs that Bazel reads itself, such as `.jdeps` files, failed with "No such file or
+  directory". The fork adds tests for those reads.
 - Recreate directories of empty tree artifacts on action cache hits (#32474).
 - Don't crash when rewinding is asked to recover a lost repo file (#33099).
 - Stop using the remote repo contents cache once the remote cache is unreachable (#33089, fixes

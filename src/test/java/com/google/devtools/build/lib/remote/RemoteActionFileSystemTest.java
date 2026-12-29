@@ -211,6 +211,54 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
   }
 
   @Test
+  public void getInputStream_remoteInputWithMissingParent(@TestParameter boolean inTree)
+      throws Exception {
+    ActionInputMap inputs = new ActionInputMap(1);
+    Artifact input;
+    if (inTree) {
+      TreeArtifact tree =
+          createRemoteTreeArtifact(
+              "missing/parent/tree", ImmutableMap.of("dir/file", "remote contents"), inputs);
+      input = TreeFileArtifact.createTreeOutput(tree, "dir/file");
+    } else {
+      input = createRemoteArtifact("missing/parent/file", "remote contents", inputs);
+    }
+    FileSystem actionFs = createActionFileSystem(inputs);
+    Path localPath = input.getPath();
+    doAnswer(
+            invocationOnMock -> {
+              localPath.getParentDirectory().createDirectoryAndParents();
+              FileSystemUtils.writeContent(localPath, UTF_8, "remote contents");
+              return immediateVoidFuture();
+            })
+        .when(inputFetcher)
+        .prefetchFiles(
+            any(),
+            any(),
+            argThat(arg -> arg.get().equals(ImmutableList.of(input))),
+            any(),
+            eq(Priority.CRITICAL),
+            eq(Reason.INPUTS));
+    assertThat(outputRoot.getRoot().asPath().getChild("missing").exists()).isFalse();
+
+    Path actionFsPath = actionFs.getPath(localPath.asFragment());
+
+    assertThat(FileSystemUtils.readContent(actionFsPath, UTF_8)).isEqualTo("remote contents");
+  }
+
+  @Test
+  public void getInputStream_nextToRemoteInputWithMissingParent_notFound() throws Exception {
+    ActionInputMap inputs = new ActionInputMap(1);
+    Artifact artifact = createRemoteArtifact("missing/parent/file", "remote contents", inputs);
+    FileSystem actionFs = createActionFileSystem(inputs);
+    Path other =
+        actionFs.getPath(artifact.getPath().getParentDirectory().getChild("other").asFragment());
+
+    assertThrows(FileNotFoundException.class, other::getInputStream);
+    verify(inputFetcher, never()).prefetchFiles(any(), any(), any(), any(), any(), any());
+  }
+
+  @Test
   public void getInputStream_interruptedWhileFetchingRemoteOutputFile_throwsInterruptedIOException()
       throws Exception {
     ActionInputMap inputs = new ActionInputMap(1);
@@ -364,6 +412,110 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
 
     assertThrows(
         FileNotFoundException.class, () -> actionFs.stat(path, /* followSymlinks= */ true));
+  }
+
+  @Test
+  public void statAndExists_remoteInputWithMissingParent() throws Exception {
+    ActionInputMap inputs = new ActionInputMap(1);
+    Artifact artifact = createRemoteArtifact("missing/parent/file", "remote contents", inputs);
+    RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem(inputs);
+    PathFragment path = artifact.getPath().asFragment();
+
+    assertThat(actionFs.exists(path.getParentDirectory())).isFalse();
+
+    assertThat(actionFs.exists(path)).isTrue();
+    assertThat(actionFs.stat(path, /* followSymlinks= */ true).isFile()).isTrue();
+    assertThat(actionFs.stat(path, /* followSymlinks= */ false).isFile()).isTrue();
+    assertThat(actionFs.resolveSymbolicLinks(path).asFragment()).isEqualTo(path);
+    assertThrows(NotASymlinkException.class, () -> actionFs.readSymbolicLink(path));
+  }
+
+  @Test
+  public void statAndExists_symlinkToRemoteInputWithMissingParent() throws Exception {
+    ActionInputMap inputs = new ActionInputMap(1);
+    Artifact artifact = createRemoteArtifact("missing/parent/file", "remote contents", inputs);
+    RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem(inputs);
+    PathFragment path = artifact.getPath().asFragment();
+    PathFragment linkPath = getOutputPath("sym");
+
+    actionFs.getPath(linkPath).createSymbolicLink(path);
+
+    assertThat(actionFs.exists(linkPath)).isTrue();
+    assertThat(actionFs.stat(linkPath, /* followSymlinks= */ false).isSymbolicLink()).isTrue();
+    FileStatus stat = actionFs.stat(linkPath, /* followSymlinks= */ true);
+    assertThat(stat.isFile()).isTrue();
+    assertThat(((FileStatusWithDigest) stat).getDigest()).isEqualTo(getDigest("remote contents"));
+    assertThat(actionFs.resolveSymbolicLinks(linkPath).asFragment()).isEqualTo(path);
+    assertThat(actionFs.isExecutable(linkPath)).isTrue();
+  }
+
+  @Test
+  public void statAndExists_symlinkToRemoteTreeInputWithMissingParent() throws Exception {
+    ActionInputMap inputs = new ActionInputMap(1);
+    TreeArtifact tree =
+        createRemoteTreeArtifact("missing/parent/tree", ImmutableMap.of("dir/file", ""), inputs);
+    RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem(inputs);
+    PathFragment treePath = tree.getPath().asFragment();
+    PathFragment linkPath = getOutputPath("sym");
+
+    actionFs.getPath(linkPath).createSymbolicLink(treePath);
+
+    assertThat(actionFs.stat(linkPath, /* followSymlinks= */ true).isDirectory()).isTrue();
+    assertThat(actionFs.resolveSymbolicLinks(linkPath).asFragment()).isEqualTo(treePath);
+    assertThat(actionFs.stat(linkPath.getRelative("dir"), /* followSymlinks= */ true).isDirectory())
+        .isTrue();
+    assertThat(actionFs.stat(linkPath.getRelative("dir/file"), /* followSymlinks= */ true).isFile())
+        .isTrue();
+  }
+
+  @Test
+  public void statAndExists_remoteInputBelowSymlinkToMissingParent() throws Exception {
+    ActionInputMap inputs = new ActionInputMap(1);
+    Artifact artifact = createRemoteArtifact("missing/file", "remote contents", inputs);
+    RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem(inputs);
+    PathFragment linkPath = getOutputPath("sym");
+
+    actionFs
+        .getPath(linkPath)
+        .createSymbolicLink(artifact.getPath().getParentDirectory().asFragment());
+
+    PathFragment path = linkPath.getChild("file");
+    assertThat(actionFs.stat(path, /* followSymlinks= */ true).isFile()).isTrue();
+    assertThat(actionFs.stat(path, /* followSymlinks= */ false).isFile()).isTrue();
+    assertThat(actionFs.resolveSymbolicLinks(path).asFragment())
+        .isEqualTo(artifact.getPath().asFragment());
+  }
+
+  @Test
+  public void statAndExists_remoteInputBelowDanglingSymlink_notFound() throws Exception {
+    ActionInputMap inputs = new ActionInputMap(1);
+    Artifact artifact = createRemoteArtifact("parent/file", "remote contents", inputs);
+    RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem(inputs);
+    PathFragment path = artifact.getPath().asFragment();
+
+    actionFs
+        .getPath(path.getParentDirectory())
+        .createSymbolicLink(PathFragment.create("/does_not_exist"));
+
+    assertThat(actionFs.statIfFound(path, /* followSymlinks= */ false)).isNull();
+    assertThat(actionFs.statIfFound(path, /* followSymlinks= */ true)).isNull();
+    assertThrows(FileNotFoundException.class, () -> actionFs.readSymbolicLink(path));
+  }
+
+  @Test
+  public void statAndExists_danglingSymlinkNextToRemoteInputWithMissingParent() throws Exception {
+    ActionInputMap inputs = new ActionInputMap(1);
+    Artifact artifact = createRemoteArtifact("missing/parent/file", "remote contents", inputs);
+    RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem(inputs);
+    PathFragment targetPath =
+        artifact.getPath().getParentDirectory().getChild("other").asFragment();
+    PathFragment linkPath = getOutputPath("sym");
+
+    actionFs.getPath(linkPath).createSymbolicLink(targetPath);
+
+    assertThat(actionFs.exists(linkPath)).isFalse();
+    assertThat(actionFs.exists(targetPath)).isFalse();
+    assertThrows(FileNotFoundException.class, () -> actionFs.resolveSymbolicLinks(linkPath));
   }
 
   @Test
@@ -546,6 +698,26 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
   }
 
   @Test
+  public void getDigest_remoteInputWithMissingParent(@TestParameter boolean throughSymlink)
+      throws Exception {
+    ActionInputMap inputs = new ActionInputMap(1);
+    Artifact artifact = createRemoteArtifact("missing/parent/file", "remote contents", inputs);
+    PathFragment inputPath = artifact.getPath().asFragment();
+    RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem(inputs);
+    PathFragment path = throughSymlink ? getOutputPath("sym") : inputPath;
+    if (throughSymlink) {
+      actionFs.getPath(path).createSymbolicLink(inputPath);
+    }
+
+    assertThat(actionFs.getFastDigest(path)).isEqualTo(getDigest("remote contents"));
+    assertThat(actionFs.getDigest(path)).isEqualTo(getDigest("remote contents"));
+
+    PathFragment other = inputPath.getParentDirectory().getChild("other");
+    assertThrows(FileNotFoundException.class, () -> actionFs.getFastDigest(other));
+    assertThrows(FileNotFoundException.class, () -> actionFs.getDigest(other));
+  }
+
+  @Test
   public void getDigest_fromRemoteOutputTree() throws Exception {
     RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem();
     Artifact artifact = ActionsTestUtil.createArtifact(outputRoot, "out");
@@ -663,6 +835,28 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
 
     assertReaddirThrows(
         actionFs, getOutputPath("tree/dir/subdir/subfile"), /* followSymlinks= */ true);
+  }
+
+  @Test
+  public void readdir_remoteTreeInputWithMissingParent() throws Exception {
+    ActionInputMap inputs = new ActionInputMap(1);
+    TreeArtifact tree =
+        createRemoteTreeArtifact("missing/parent/tree", ImmutableMap.of("dir/file", ""), inputs);
+    RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem(inputs);
+    PathFragment treePath = tree.getPath().asFragment();
+
+    assertReaddir(
+        actionFs,
+        treePath,
+        /* followSymlinks= */ true,
+        new Dirent("dir", Dirent.Type.DIRECTORY));
+    assertReaddir(
+        actionFs,
+        treePath.getChild("dir"),
+        /* followSymlinks= */ true,
+        new Dirent("file", Dirent.Type.FILE));
+    assertReaddirThrows(
+        actionFs, treePath.getParentDirectory().getChild("other"), /* followSymlinks= */ true);
   }
 
   @Test
