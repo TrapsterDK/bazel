@@ -971,6 +971,103 @@ class RepoContentsCacheTest(test_base.TestBase):
     self.assertIn('JUST FETCHED', stderr)
     self.assertNoUnexpectedWarning(stderr)
 
+  def setUpVersionedRepo(self):
+    # The .bzl file is in another module, since one in the main repo is loaded
+    # again when @foo becomes another repo. That sets up all its repos again.
+    self.ScratchFile('repos/MODULE.bazel', ['module(name = "repos")'])
+    self.ScratchFile('repos/BUILD.bazel')
+    self.ScratchFile(
+        'repos/repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  print("JUST FETCHED " + rctx.original_name)',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+            'def _ext_impl(mctx):',
+            '  repo(name = "bar")',
+            '  for tag in mctx.modules[0].tags.foo:',
+            '    repo(name = "foo-" + tag.version)',
+            'ext = module_extension(',
+            '  _ext_impl,',
+            '  tag_classes = {',
+            '    "foo": tag_class(attrs = {"version": attr.string()}),',
+            '  },',
+            ')',
+        ],
+    )
+
+  def useVersion(self, version):
+    """Makes @foo a repo whose canonical name contains the given version."""
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'bazel_dep(name = "repos")',
+            'local_path_override(module_name = "repos", path = "repos")',
+            'ext = use_extension("@repos//:repo.bzl", "ext")',
+            'ext.foo(version = "%s")' % version,
+            'use_repo(ext, "bar", foo = "foo-%s")' % version,
+        ],
+    )
+
+  def deleteUnusedEntries(self):
+    """Deletes all entries that a check for free space may delete."""
+    # Add an entry that no server uses, to wait for. It is deleted last, since
+    # it looks like the most recently used one.
+    entry = os.path.join(self.repo_contents_cache, 'dx1', 'f' * 64)
+    contents = os.path.join(entry, '00000000-0000-0000-0000-000000000000')
+    os.makedirs(contents)
+    with open(os.path.join(contents, 'file'), 'wt') as f:
+      f.write('unused')
+    recorded_inputs = contents + '.recorded_inputs'
+    with open(recorded_inputs, 'wt'):
+      pass
+    os.utime(recorded_inputs, (4000000000, 4000000000))
+
+    # No disk has this much free space.
+    self.RunBazel([
+        'help',
+        self.privateRepositoryCache(),
+        '--repo_contents_cache_gc_min_free_space=1000000T',
+    ])
+    self.waitUntil(lambda: not os.path.exists(contents))
+
+  def testGc_minFreeSpace_deletesEntriesOfReposThatNoLongerExist(self):
+    self.setUpVersionedRepo()
+    self.useVersion('1.0')
+    self.RunBazel(['build', '@foo//:haha', '@bar//:haha'])
+    old_foo = os.readlink(self.repoDir('foo'))
+    bar = os.readlink(self.repoDir('bar'))
+
+    self.useVersion('1.1')
+    self.RunBazel(['build', '@foo//:haha'])
+    new_foo = os.readlink(self.repoDir('foo'))
+    self.assertNotEqual(old_foo, new_foo)
+    self.deleteUnusedEntries()
+
+    self.assertFalse(os.path.exists(old_foo))
+    self.assertTrue(os.path.exists(new_foo))
+    # The last build didn't need @bar, but it still exists.
+    self.assertTrue(os.path.exists(bar))
+    _, _, stderr = self.RunBazel(['build', '@foo//:haha', '@bar//:haha'])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+
+  def testGc_minFreeSpace_keepsTheEntryOfARepoThatCameBack(self):
+    self.setUpVersionedRepo()
+    self.useVersion('1.0')
+    self.RunBazel(['build', '@foo//:haha'])
+    foo = os.readlink(self.repoDir('foo'))
+    # Unlike a build, a query leaves the values of the old repo in Skyframe.
+    self.useVersion('1.1')
+    self.RunBazel(['query', '@bar//:haha'])
+
+    self.useVersion('1.0')
+    _, _, stderr = self.RunBazel(['build', '@foo//:haha'])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    self.deleteUnusedEntries()
+
+    self.assertTrue(os.path.exists(foo))
+
   def testGc_minFreeSpace_downloadCacheDuringCommand(self):
     archive = self.ScratchFile('data.txt', ['data'])
     with open(archive, 'rb') as f:

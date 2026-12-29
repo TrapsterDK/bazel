@@ -2580,6 +2580,8 @@ public final class LocalRepoContentsCacheTest {
     }
 
     assertThat(oldestLeased.exists()).isTrue();
+    // It isn't measured in vain.
+    assertThat(sizeFile(oldestLeased).exists()).isFalse();
     assertThat(middle.exists()).isFalse();
     assertThat(newest.exists()).isTrue();
   }

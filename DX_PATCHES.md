@@ -727,8 +727,10 @@ Not filed yet:
 - Keep the entries that repos of the running server link under `--repo_contents_cache_gc_max_size`
   and `--repo_contents_cache_gc_min_free_space`, also between commands, and warn when that keeps the
   cache over its size limit. Deleting them left dangling links, and a workspace that needs more than
-  the limit fetched them again after every command. The size limit and its warning belong to #33173,
-  the free space limit to #33899.
+  the limit fetched them again after every command. The entries of repos that no module and no module
+  extension defines anymore, such as the old version of a dependency, are released after each
+  command. The check for free disk space doesn't measure entries that are leased when it starts. The
+  size limit and its warning belong to #33173, the rest to #33899.
 - Keep `--repo_contents_cache_gc_min_free_space` while a command runs, and on the disk of the
   download cache too, which can be another one and is also checked if the repo contents cache is
   disabled. The check runs before each fetch, before and after each download and when a command adds

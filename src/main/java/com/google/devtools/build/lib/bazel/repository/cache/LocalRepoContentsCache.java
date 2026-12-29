@@ -934,8 +934,8 @@ public final class LocalRepoContentsCache {
   }
 
   /**
-   * Forgets the entry a repo of this server linked, before the repo is set up again, so that later
-   * commands don't lease an entry the repo no longer links.
+   * Forgets the entry a repo of this server linked, before the repo is set up again or once it no
+   * longer exists, so that later commands don't lease an entry the repo no longer links.
    */
   public void forgetLink(String repoName) {
     notRefreshedEntryOfRepo.remove(repoName);
@@ -945,6 +945,14 @@ public final class LocalRepoContentsCache {
         unrecordedUses.remove(contentsDir);
       }
     }
+  }
+
+  /** Returns the names of the repos of this server that link an entry. */
+  public ImmutableSet<String> getReposWithLinks() {
+    return ImmutableSet.<String>builder()
+        .addAll(entryOfRepo.keySet())
+        .addAll(oldLayoutEntryOfRepo.keySet())
+        .build();
   }
 
   /** Returns the entry with the given contents directory. */
@@ -1726,10 +1734,19 @@ public final class LocalRepoContentsCache {
           missing, minFreeSpace);
       long deleted = unreportedFreeSpace.bytes();
       var leases = new LeaseReader(root.getChild(LEASES_PATH));
+      // Deleting an entry checks the leases again. This only avoids measuring entries that stay
+      // anyway, which can mean to walk all their files.
+      Set<String> leasedAtStart;
+      synchronized (this) {
+        try (var lock = FileSystemLock.get(root.getChild(LOCK_PATH), LockMode.EXCLUSIVE)) {
+          leasedAtStart = leases.read();
+        }
+      }
       Instant countStart = linkCountStart();
       for (CachedContents contents :
           contentsInDeletionOrder(LocalRepoContentsCache::lastUseNanos)) {
-        if (contents.entries().stream()
+        if (contents.isLeased(leasedAtStart)
+            || contents.entries().stream()
                 .anyMatch(entry -> unrecordedUses.contains(entry.candidate().contentsDir()))
             || isLinked(contents)) {
           continue;
@@ -3287,6 +3304,11 @@ public final class LocalRepoContentsCache {
       return entries.stream().mapToLong(UsedEntry::lastUseNanos).max().getAsLong();
     }
 
+    /** Returns whether any of the entries is one of the given leased ones. */
+    boolean isLeased(Set<String> leased) {
+      return entries.stream().anyMatch(entry -> leased.contains(entry.candidate().id()));
+    }
+
     /** Returns whether any of the entries still exists. */
     boolean anyEntryExists() throws IOException {
       for (UsedEntry entry : entries) {
@@ -3419,11 +3441,7 @@ public final class LocalRepoContentsCache {
     }
   }
 
-  private record SizedContents(CachedContents contents, long size, boolean oldLayout) {
-    boolean isLeased(Set<String> leased) {
-      return contents.entries().stream().anyMatch(entry -> leased.contains(entry.candidate().id()));
-    }
-  }
+  private record SizedContents(CachedContents contents, long size, boolean oldLayout) {}
 
   /**
    * Moves the least recently used entries to the trash until the cache is at most {@code maxSize}
@@ -3464,7 +3482,7 @@ public final class LocalRepoContentsCache {
       }
       // Leases only end while the lock is released, so an entry that was leased when the lock was
       // last held may only be kept for longer by skipping it.
-      if (candidate.isLeased(leased)
+      if (candidate.contents().isLeased(leased)
           || isLinked(candidate.contents())
           || (candidate.oldLayout() && oldLayoutInUse)) {
         continue;

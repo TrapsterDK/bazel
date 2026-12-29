@@ -40,6 +40,7 @@ import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelpe
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperProvider;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialModule;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphFunction;
+import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelFetchAllFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelLockFileFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelLockFileModule;
@@ -58,6 +59,7 @@ import com.google.devtools.build.lib.bazel.bzlmod.RepoSpecFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.SingleExtensionEvalFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.SingleExtensionFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.SingleExtensionUsagesFunction;
+import com.google.devtools.build.lib.bazel.bzlmod.SingleExtensionValue;
 import com.google.devtools.build.lib.bazel.bzlmod.VendorFileFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.VendorManager;
 import com.google.devtools.build.lib.bazel.bzlmod.YankedVersionsFunction;
@@ -126,6 +128,7 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.InMemoryGraph;
 import com.google.devtools.build.skyframe.InMemoryNodeEntry;
+import com.google.devtools.build.skyframe.MemoizingEvaluator;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.common.options.OptionsBase;
 import com.google.devtools.common.options.OptionsParsingResult;
@@ -179,6 +182,9 @@ public class BazelRepositoryModule extends BlazeModule {
   private RequireRepoExtensionMetadataMode requireRepoExtensionMetadataMode =
       RequireRepoExtensionMetadataMode.FALSE;
   private Clock clock;
+
+  /** Null until {@link #beforeCommand} has run, which an earlier module can prevent by failing. */
+  @Nullable private SkyframeExecutor skyframeExecutor;
 
   /** The Skyframe executor of the current command if it analyzes, see {@link #isUsed}. */
   @Nullable private SkyframeExecutor analyzingSkyframeExecutor;
@@ -322,7 +328,8 @@ public class BazelRepositoryModule extends BlazeModule {
   public void beforeCommand(CommandEnvironment env) throws AbruptExitException {
     // Set first: afterCommand uses them even if this method exits early.
     boolean analyzes = env.getCommand().buildPhase().analyzes();
-    analyzingSkyframeExecutor = analyzes ? env.getSkyframeExecutor() : null;
+    skyframeExecutor = env.getSkyframeExecutor();
+    analyzingSkyframeExecutor = analyzes ? skyframeExecutor : null;
     requestedRepos = ImmutableSet.of();
     env.getEventBus().register(this);
     repositoryCache.getRepoContentsCache().setCommandAnalyzes(analyzes);
@@ -1017,7 +1024,65 @@ public class BazelRepositoryModule extends BlazeModule {
               isUsed(
                   analyzingSkyframeExecutor.getEvaluator().getInMemoryGraph(), requestedRepos));
     }
+    if (skyframeExecutor != null) {
+      try {
+        forgetLinksOfUndefinedRepos(skyframeExecutor.getEvaluator());
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    }
     repositoryCache.getRepoContentsCache().endCommand();
+  }
+
+  /**
+   * Lets garbage collection delete the cache entries of repos that no longer exist, such as those
+   * of the old version of a dependency. Nothing sets up these repos again, so they would keep their
+   * entries until the server exits.
+   *
+   * <p>A repo that the last command merely didn't request keeps its entry, since the next one may
+   * need it. So does one of a module extension that wasn't evaluated again, as it may still exist.
+   */
+  private void forgetLinksOfUndefinedRepos(MemoizingEvaluator evaluator)
+      throws InterruptedException {
+    // Only values that are up to date are returned.
+    if (!(evaluator.getExistingValue(BazelDepGraphValue.KEY)
+        instanceof BazelDepGraphValue depGraph)) {
+      return;
+    }
+    var repoContentsCache = repositoryCache.getRepoContentsCache();
+    var undefinedRepos = ImmutableSet.<RepositoryName>builder();
+    for (String repoName : repoContentsCache.getReposWithLinks()) {
+      var repo = RepositoryName.createUnvalidated(repoName);
+      if (evaluator.getExistingValue(RepositoryDirectoryValue.key(repo)) == null
+          && isUndefined(repo, depGraph, evaluator)) {
+        undefinedRepos.add(repo);
+      }
+    }
+    ImmutableSet<RepositoryName> toForget = undefinedRepos.build();
+    if (toForget.isEmpty()) {
+      return;
+    }
+    // If such a repo comes back, Skyframe could reuse its old value without calling the function
+    // that leases its entry.
+    evaluator.delete(
+        k ->
+            k.functionName().equals(SkyFunctions.REPOSITORY_DIRECTORY)
+                && toForget.contains(k.argument()));
+    toForget.forEach(repo -> repoContentsCache.forgetLink(repo.getName()));
+  }
+
+  /** Returns whether it is certain that no module or module extension defines the repo. */
+  private static boolean isUndefined(
+      RepositoryName repo, BazelDepGraphValue depGraph, MemoizingEvaluator evaluator)
+      throws InterruptedException {
+    if (depGraph.getCanonicalRepoNameLookup().containsKey(repo)) {
+      return false;
+    }
+    var extensionId = depGraph.getModuleExtensionForRepo(repo);
+    return extensionId.isEmpty()
+        || (evaluator.getExistingValue(SingleExtensionValue.key(extensionId.get()))
+                instanceof SingleExtensionValue extension
+            && !extension.canonicalRepoNameToInternalNames().containsKey(repo));
   }
 
   /**
