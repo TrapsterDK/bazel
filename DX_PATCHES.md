@@ -12,8 +12,8 @@ This fork carries only general fixes and improvements: commits from upstream mas
 doesn't have, open upstream PRs, and fixes still to be filed upstream. None of them is specific to
 one project. Fork-only files: this one and `.github/workflows/dx-release.yml`.
 
-Binaries: darwin-arm64, linux-x86_64, linux-arm64, windows-x86_64 and windows-arm64. There is no
-darwin-x86_64 binary after dx14.
+Binaries: linux-x86_64, linux-arm64, windows-x86_64 and windows-arm64. There is no darwin-x86_64
+binary after dx14 and no darwin-arm64 binary after dx15.
 
 ## From upstream master
 

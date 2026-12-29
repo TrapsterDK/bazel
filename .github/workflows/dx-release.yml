@@ -5,8 +5,8 @@
 # Binaries are built like upstream's release binaries (//src:bazel, -c opt, embedded JDK, stamped
 # with --embed_label) and named like upstream's so Bazelisk's fork syntax `devhusdk/<version>` works.
 #
-# To release: start a run with publish=false. If a job fails because of GitHub, for example because no
-# macOS machine was free, `gh run rerun <run ID> --failed` repeats only that job once the run has ended.
+# To release: start a run with publish=false. If a job fails because of GitHub, `gh run rerun <run ID> --failed`
+# repeats only that job once the run has ended.
 # When all jobs are green, start a run on the same commit with the same tag, publish=true and
 # from_run=<run ID>. It publishes those binaries and builds nothing.
 name: dx release
@@ -212,9 +212,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Cross-built on Intel: hosted macOS arm64 runners are often out of capacity, and the
-          # target platform selects the arm64 embedded JDK. smoke-darwin-arm64 runs it natively.
-          - {platform: darwin-arm64, os: macos-15-intel, target: "//src:bazel", out: bazel, flags: "--platforms=@apple_support//platforms:darwin_arm64", cross: true}
           - {platform: windows-x86_64, os: windows-2022, target: "//src:bazel.exe", out: bazel.exe, flags: "--copt=-w --host_copt=-w", ext: .exe}
           - {platform: windows-arm64, os: windows-2022, target: "//src:bazel.exe", out: bazel.exe, flags: "--copt=-w --host_copt=-w --config=windows_arm64", ext: .exe, cross: true}
     runs-on: ${{ matrix.os }}
@@ -243,30 +240,6 @@ jobs:
             ${{ matrix.flags }} ${{ matrix.target }}
           mkdir -p out
           cp "bazel-bin/src/${{ matrix.out }}" "out/bazel-$TAG-${{ matrix.platform }}${{ matrix.ext }}"
-      - name: Check the binary and its embedded JDK are arm64
-        if: matrix.platform == 'darwin-arm64'
-        shell: bash
-        run: |
-          bin="out/bazel-$TAG-${{ matrix.platform }}"
-          x="$RUNNER_TEMP/unpacked"
-          file "$bin"
-          test "$(lipo -archs "$bin")" = arm64
-          python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$bin" "$x"
-          python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$x/A-server.jar" "$x/A-server"
-          for f in embedded_tools/jdk/bin/java embedded_tools/jdk/lib/server/libjvm.dylib A-server/main/native/libunix_jni.dylib; do
-            file "$x/$f"
-            test "$(lipo -archs "$x/$f")" = arm64
-          done
-          find "$x" -type f -print0 | while IFS= read -r -d '' f; do
-            archs=$(lipo -archs "$f" 2>/dev/null) || continue
-            echo "${f#"$x/"}: $archs"
-            [[ " $archs " == *" arm64 "* ]] || echo "$f" >> "$RUNNER_TEMP/not-arm64.txt"
-          done
-          if [[ -s "$RUNNER_TEMP/not-arm64.txt" ]]; then
-            echo "Mach-O files without arm64:" >&2
-            cat "$RUNNER_TEMP/not-arm64.txt" >&2
-            exit 1
-          fi
       - &smoke
         name: Smoke test
         if: ${{ !matrix.cross }}
@@ -366,29 +339,6 @@ jobs:
       - *smoke
       - *upload
 
-  # Advisory: arm64 macOS runner capacity is scarce, so the release doesn't wait for this job.
-  smoke-darwin-arm64:
-    needs: build
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: bazel-darwin-arm64
-      - name: Smoke test
-        shell: bash
-        run: |
-          label="$TAG"
-          bin="$PWD/bazel-$TAG-darwin-arm64"
-          chmod +x "$bin"
-          "$bin" --ignore_all_rc_files version | tee version.txt
-          grep -Fx "Build label: $label" version.txt
-          mkdir -p "$RUNNER_TEMP/compat" && cd "$RUNNER_TEMP/compat"
-          echo 'module(name = "compat", bazel_compatibility = [">=9.4.0"])' > MODULE.bazel
-          "$bin" --ignore_all_rc_files mod graph
-          echo 'genrule(name = "g", outs = ["g.txt"], cmd = "echo ok > $@")' > BUILD.bazel
-          "$bin" --ignore_all_rc_files build //:g @bazel_tools//tools/jdk:proguard_allowlister
-
   release:
     # With from_run the needed jobs are skipped, and a step checks that the dry run was successful.
     if: >-
@@ -426,7 +376,7 @@ jobs:
           expected=".github/workflows/dx-release.yml $GITHUB_SHA completed success"
           [[ "$actual" == "$expected" ]] || { echo "run is '$actual', not '$expected'" >&2; exit 1; }
           mkdir dist
-          for platform in darwin-arm64 linux-arm64 linux-x86_64 windows-arm64 windows-x86_64; do
+          for platform in linux-arm64 linux-x86_64 windows-arm64 windows-x86_64; do
             # A job that was run again can have left an older artifact with the same name.
             artifact=$(gh api "$run/artifacts?name=bazel-$platform&per_page=100" \
               --jq '.artifacts | max_by(.created_at) | select(. != null and (.expired | not)) | "\(.id) \(.digest)"')
@@ -442,7 +392,7 @@ jobs:
       - name: Check that all binaries of this tag are there
         shell: bash
         run: |
-          diff <(ls dist | LC_ALL=C sort) <(printf "bazel-$TAG-%s\n" darwin-arm64 \
+          diff <(ls dist | LC_ALL=C sort) <(printf "bazel-$TAG-%s\n" \
             linux-arm64 linux-x86_64 windows-arm64.exe windows-x86_64.exe | LC_ALL=C sort)
       - name: Checksums
         working-directory: dist
