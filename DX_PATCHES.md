@@ -155,7 +155,7 @@ One commit per PR, its head adapted to the base where needed.
 - Compare the paths of path mapped inputs without mapping them again on each comparison (#33588),
   and reuse the leaf table when flattening a `NestedSet` (#34023, on top of the merged upstream
   commit 8a1fc7d99e3).
-- Reuse external Merkle subtrees for path mapped spawns too (fork addition, extends #33353). A
+- Reuse external Merkle subtrees for path mapped spawns too (#34123, issue #34122, extends #33353). A
   subtree with a file that is mapped to a different path isn't reused.
   The garbage collector drops unused subtrees when the heap fills up, instead of the fixed limit of
   #33353.
@@ -688,7 +688,7 @@ Filed upstream:
   without them. If the request was waiting in the queue, the action that had just released its
   resources got the error, and the others in the queue could wait forever.
 - Don't discard a worker that started and finished its first action while Bazel collected the worker
-  metrics (still to be filed). It was missing from the measurement, so Bazel took it for dead
+  metrics (#34127, issue #34126). It was missing from the measurement, so Bazel took it for dead
   (`KILLED_UNKNOWN`) and killed it the next time it was returned or borrowed.
 - On macOS and the BSDs, check whether the server itself still runs, not its process group (#34009,
   issue #34008). Processes that the server started, such as a daemon of a workspace status command,
