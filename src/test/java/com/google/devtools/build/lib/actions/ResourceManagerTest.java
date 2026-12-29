@@ -16,6 +16,8 @@ package com.google.devtools.build.lib.actions;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.atMost;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -52,7 +54,9 @@ import com.google.devtools.build.lib.worker.WorkerTestUtils;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -1370,10 +1374,7 @@ public final class ResourceManagerTest {
     assertThat(manager.inUse()).isFalse();
   }
 
-  @Test
-  public void preventStarvation_missingWorker_leavesCpusToOthers() throws Exception {
-    preventStarvationWithTwoCpus();
-    WorkerKey key = createWorkerKey("dummy");
+  private WorkerPool createPoolWithOneWorker(WorkerKey key) throws Exception {
     when(worker.getWorkerKey()).thenReturn(key);
     AtomicInteger active = new AtomicInteger();
     WorkerPool workerPool = mock(WorkerPool.class);
@@ -1393,7 +1394,14 @@ public final class ResourceManagerTest {
             })
         .when(workerPool)
         .returnWorker(key, worker);
-    manager.setWorkerPool(workerPool);
+    return workerPool;
+  }
+
+  @Test
+  public void preventStarvation_missingWorker_leavesCpusToOthers() throws Exception {
+    preventStarvationWithTwoCpus();
+    WorkerKey key = createWorkerKey("dummy");
+    manager.setWorkerPool(createPoolWithOneWorker(key));
 
     checkCpusAreCollectedLast(
         ResourceSet.create(cpus(1), /* localTestCount= */ 0, key),
@@ -1668,6 +1676,81 @@ public final class ResourceManagerTest {
     running.release();
     waiting.release();
     younger.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void preventStarvation_requestsBehindExhaustedResource_keepTheirOrder() throws Exception {
+    preventStarvationWithTwoCpus();
+    WorkerKey key = createWorkerKey("dummy");
+    manager.setWorkerPool(createPoolWithOneWorker(key));
+    ResourceSet withWorker = ResourceSet.create(cpus(1), /* localTestCount= */ 0, key);
+    AsyncRequest runningWorker = new AsyncRequest(withWorker);
+    assertThat(runningWorker.isGranted(1)).isTrue();
+    AsyncRequest runningCpu = new AsyncRequest(0, 1);
+    assertThat(runningCpu.isGranted(1)).isTrue();
+    AsyncRequest firstWorker = new AsyncRequest(withWorker);
+    assertThat(firstWorker.isGranted(1)).isFalse();
+    AsyncRequest secondWorker = new AsyncRequest(withWorker);
+    assertThat(secondWorker.isGranted(2)).isFalse();
+    AsyncRequest firstCpu = new AsyncRequest(0, 1);
+    assertThat(firstCpu.isGranted(3)).isFalse();
+    AsyncRequest thirdWorker = new AsyncRequest(withWorker);
+    assertThat(thirdWorker.isGranted(4)).isFalse();
+    AsyncRequest secondCpu = new AsyncRequest(0, 1);
+    assertThat(secondCpu.isGranted(5)).isFalse();
+
+    // The worker is missing for all who need it, which holds back nobody else.
+    runningCpu.release();
+    assertThat(firstCpu.isGranted(5)).isTrue();
+    assertThat(manager.getWaitCount()).isEqualTo(4);
+
+    // One that no pass gets to can still stop waiting.
+    secondWorker.interrupt();
+    assertThat(manager.getWaitCount()).isEqualTo(3);
+
+    runningWorker.release();
+    assertThat(firstWorker.isGranted(3)).isTrue();
+    assertThat(manager.getWaitCount()).isEqualTo(2);
+
+    // The request for a worker is older than the one for a CPU, but its worker is still missing.
+    firstCpu.release();
+    assertThat(secondCpu.isGranted(2)).isTrue();
+    assertThat(manager.getWaitCount()).isEqualTo(1);
+
+    firstWorker.release();
+    assertThat(thirdWorker.isGranted(1)).isTrue();
+    thirdWorker.release();
+    secondCpu.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void preventStarvation_requestsBehindExhaustedResource_areNotChecked() throws Exception {
+    preventStarvationWithTwoCpus();
+    WorkerKey key = createWorkerKey("dummy");
+    WorkerPool workerPool = createPoolWithOneWorker(key);
+    manager.setWorkerPool(workerPool);
+    ResourceSet withWorker = ResourceSet.create(ImmutableMap.of(), /* localTestCount= */ 0, key);
+    AsyncRequest running = new AsyncRequest(withWorker);
+    assertThat(running.isGranted(1)).isTrue();
+    List<AsyncRequest> waiting = new ArrayList<>();
+    for (int i = 1; i <= 50; i++) {
+      AsyncRequest request = new AsyncRequest(withWorker);
+      assertThat(request.isGranted(i)).isFalse();
+      waiting.add(request);
+    }
+    clearInvocations(workerPool);
+
+    AsyncRequest other = new AsyncRequest(0, 1);
+    assertThat(other.isGranted(51)).isTrue();
+    other.release();
+
+    verify(workerPool, atMost(10)).getMaxTotalPerKey(key);
+    running.release();
+    for (AsyncRequest request : waiting) {
+      request.release();
+    }
     assertThat(manager.inUse()).isFalse();
   }
 

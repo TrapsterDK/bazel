@@ -767,6 +767,13 @@ Not filed yet:
 - Let waiting build actions go before waiting tests: local tests that wait for resources only get
   what the waiting build actions leave. In CI builds, two or three long tests held the CPUs
   while 223 to 901 other actions waited. Independent of #33858. Filed as #34075, PR #34076.
+- Skip the waiting requests for local resources behind one whose first resource, such as its worker
+  or the memory, is used up. With `--experimental_prevent_local_action_starvation`, each request and
+  each release looked at all of them. In a build with 39,077 processes, 6,215 of them local,
+  `ResourceManager` now takes 0.8 s of the server's CPU time instead of 5.1 s, and 0.6 GB of the
+  allocated bytes instead of 5.6 to 7.8 GB. The CPU and wall time of the whole build didn't change
+  measurably. All waiting tests are still visited if the number of test slots isn't limited. Belongs
+  to #33858, which doesn't have it yet.
 - Kill a worker process that hasn't ended 10 seconds after SIGTERM. Bazel waited for it without a
   limit while it held the lock of the local resources, so no local action could start, and an
   interrupt didn't end the build. This may be the cause of a CI build that hung for an hour with

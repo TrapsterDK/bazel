@@ -35,18 +35,20 @@ import com.google.devtools.build.lib.worker.WorkerProcessStatus.Status;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.Comparator;
-import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.LinkedList;
 import java.util.Map;
+import java.util.NavigableSet;
+import java.util.PriorityQueue;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import javax.annotation.Nullable;
 
 /**
@@ -231,6 +233,9 @@ public class ResourceManager implements ResourceEstimator {
   // names of resources.
   private static final Object LOCAL_TEST_COUNT = new Object();
 
+  // What a request collects first if it needs nothing.
+  private static final Object NOTHING = new Object();
+
   // The order in which waiting requests collect their resources, see reserveFor(). Any order prevents
   // starvation, as long as it is the same for all requests.
   private static final Comparator<String> COLLECTION_ORDER =
@@ -239,27 +244,127 @@ public class ResourceManager implements ResourceEstimator {
           .thenComparing(Comparator.naturalOrder());
 
   // Pair of requested resources and latch represented it for waiting.
-  record WaitingRequest(ResourceRequest getResourceRequest, ResourceLatch getResourceLatch) {}
-  ;
+  record WaitingRequest(
+      long turn, ResourceRequest getResourceRequest, ResourceLatch getResourceLatch) {}
 
-  // Lists of blocked threads. Associated CountDownLatch object will always
-  // be initialized to 1 during creation in the acquire() method.
-  // We use LinkedList because we will need to remove elements from the middle frequently in the
-  // middle of iterating through the list.
-  @SuppressWarnings("JdkObsolete")
-  private final Deque<WaitingRequest> localRequests = new LinkedList<>();
+  /**
+   * The requests of blocked threads, in the order in which they get their turn.
+   *
+   * <p>They are grouped by the resource that they collect first. Once nothing is left of it, no
+   * further request of the group can be granted or reserve anything, so a pass over the queue skips
+   * the rest of the group. Requests that are missing only a later resource are still visited, for
+   * example all waiting tests if the number of test slots isn't limited.
+   */
+  private static final class WaitingRequests {
+    private final boolean newestFirst;
+    private final Map<Object, NavigableSet<WaitingRequest>> groups = new HashMap<>();
+    private long added = 0;
+
+    WaitingRequests(boolean newestFirst) {
+      this.newestFirst = newestFirst;
+    }
+
+    void add(ResourceRequest request, ResourceLatch latch) {
+      added++;
+      groups
+          .computeIfAbsent(
+              firstCollected(request.getResourceSet()),
+              unused -> new TreeSet<>(Comparator.comparingLong(WaitingRequest::turn)))
+          .add(new WaitingRequest(newestFirst ? -added : added, request, latch));
+    }
+
+    void remove(ResourceRequest request) {
+      Object resource = firstCollected(request.getResourceSet());
+      NavigableSet<WaitingRequest> group = groups.get(resource);
+      if (group != null
+          && group.removeIf(waiting -> waiting.getResourceRequest() == request)
+          && group.isEmpty()) {
+        groups.remove(resource);
+      }
+    }
+
+    /** Visits the requests in order, except those whose group {@code isExhausted}. */
+    void process(Visitor visitor, Predicate<Object> isExhausted) throws InterruptedException {
+      PriorityQueue<Cursor> cursors = new PriorityQueue<>(Comparator.comparingLong(Cursor::turn));
+      groups.forEach((resource, group) -> cursors.add(new Cursor(resource, group.iterator())));
+      try {
+        while (!cursors.isEmpty()) {
+          Cursor cursor = cursors.poll();
+          if (visitor.visit(cursor.next)) {
+            cursor.remaining.remove();
+          } else if (isExhausted.test(cursor.resource)) {
+            continue;
+          }
+          if (cursor.advance()) {
+            cursors.add(cursor);
+          }
+        }
+      } finally {
+        groups.values().removeIf(Set::isEmpty);
+      }
+    }
+
+    void clear() {
+      for (Set<WaitingRequest> group : groups.values()) {
+        for (WaitingRequest waiting : group) {
+          waiting.getResourceLatch().getLatch().countDown();
+        }
+      }
+      groups.clear();
+    }
+
+    boolean isEmpty() {
+      return groups.isEmpty();
+    }
+
+    int size() {
+      return groups.values().stream().mapToInt(Set::size).sum();
+    }
+
+    interface Visitor {
+      /** Returns whether the request no longer has to wait. */
+      boolean visit(WaitingRequest waiting) throws InterruptedException;
+    }
+
+    /** The position of a pass in a group, which is never empty. */
+    private static final class Cursor {
+      private final Object resource;
+      private final Iterator<WaitingRequest> remaining;
+      private WaitingRequest next;
+
+      Cursor(Object resource, Iterator<WaitingRequest> remaining) {
+        this.resource = resource;
+        this.remaining = remaining;
+        this.next = remaining.next();
+      }
+
+      long turn() {
+        return next.turn();
+      }
+
+      boolean advance() {
+        if (!remaining.hasNext()) {
+          return false;
+        }
+        next = remaining.next();
+        return true;
+      }
+    }
+  }
+
+  private final WaitingRequests localRequests = new WaitingRequests(/* newestFirst= */ false);
 
   // The local requests of tests. They only get what those in localRequests leave: other actions can
   // be waiting for the outputs of a build action, but hardly ever for a test. A test still gets its
   // turn: a build has a finite number of build actions, and none waits for a test to get resources.
-  @SuppressWarnings("JdkObsolete")
-  private final Deque<WaitingRequest> localTestRequests = new LinkedList<>();
+  private final WaitingRequests localTestRequests = new WaitingRequests(/* newestFirst= */ false);
 
-  @SuppressWarnings("JdkObsolete")
-  private final Deque<WaitingRequest> dynamicWorkerRequests = new LinkedList<>();
+  // Dynamic requests should be LIFO, because we are more likely to win the race on newer actions.
+  private final WaitingRequests dynamicWorkerRequests =
+      new WaitingRequests(/* newestFirst= */ true);
 
-  @SuppressWarnings("JdkObsolete")
-  private final Deque<WaitingRequest> dynamicStandaloneRequests = new LinkedList<>();
+  private final WaitingRequests dynamicStandaloneRequests =
+      new WaitingRequests(/* newestFirst= */ true);
 
   private WorkerPool workerPool;
 
@@ -356,18 +461,6 @@ public class ResourceManager implements ResourceEstimator {
   public synchronized void resetResourceUsage() {
     usedResources = new HashMap<>();
     usedLocalTestCount = 0;
-    for (WaitingRequest request : localRequests) {
-      request.getResourceLatch().getLatch().countDown();
-    }
-    for (WaitingRequest request : localTestRequests) {
-      request.getResourceLatch().getLatch().countDown();
-    }
-    for (WaitingRequest request : dynamicWorkerRequests) {
-      request.getResourceLatch().getLatch().countDown();
-    }
-    for (WaitingRequest request : dynamicStandaloneRequests) {
-      request.getResourceLatch().getLatch().countDown();
-    }
     localRequests.clear();
     localTestRequests.clear();
     dynamicWorkerRequests.clear();
@@ -459,6 +552,7 @@ public class ResourceManager implements ResourceEstimator {
           } else {
             // Inform other side that resources shouldn't be acquired.
             resourceLatch.getLatch().countDown();
+            queueOf(request).remove(request);
             if (preventLocalStarvation) {
               // Others may be waiting only for what was reserved for this request.
               processAllWaitingRequests();
@@ -593,34 +687,26 @@ public class ResourceManager implements ResourceEstimator {
     }
     Map<Object, Double> reserved = new HashMap<>();
     if (preventLocalStarvation) {
-      for (WaitingRequest waiting : localRequests) {
-        reserveFor(waiting, reserved);
-      }
+      reserveForAll(localRequests, reserved);
       if (request.getPriority() != ResourcePriority.LOCAL || isDeferredTest(request)) {
-        for (WaitingRequest waiting : localTestRequests) {
-          reserveFor(waiting, reserved);
-        }
+        reserveForAll(localTestRequests, reserved);
       }
     }
     if (areResourcesAvailable(resources, reserved)) {
       Worker worker = incrementResources(request);
       return new ResourceLatch(/* latch= */ null, worker);
     }
-    WaitingRequest waitingRequest =
-        new WaitingRequest(request, new ResourceLatch(new CountDownLatch(1), /* worker= */ null));
-    switch (request.getPriority()) {
-      case LOCAL ->
-          (isDeferredTest(request) ? localTestRequests : localRequests).addLast(waitingRequest);
-      case DYNAMIC_WORKER ->
-          // Dynamic requests should be LIFO, because we are more likely to win the race on newer
-          // actions.
-          dynamicWorkerRequests.addFirst(waitingRequest);
-      case DYNAMIC_STANDALONE ->
-          // Dynamic requests should be LIFO, because we are more likely to win the race on newer
-          // actions.
-          dynamicStandaloneRequests.addFirst(waitingRequest);
-    }
-    return waitingRequest.getResourceLatch();
+    ResourceLatch latch = new ResourceLatch(new CountDownLatch(1), /* worker= */ null);
+    queueOf(request).add(request, latch);
+    return latch;
+  }
+
+  private WaitingRequests queueOf(ResourceRequest request) {
+    return switch (request.getPriority()) {
+      case LOCAL -> isDeferredTest(request) ? localTestRequests : localRequests;
+      case DYNAMIC_WORKER -> dynamicWorkerRequests;
+      case DYNAMIC_STANDALONE -> dynamicStandaloneRequests;
+    };
   }
 
   /** Returns whether the request has to let the waiting requests of build actions go first. */
@@ -675,43 +761,66 @@ public class ResourceManager implements ResourceEstimator {
   }
 
   private synchronized void processWaitingRequests(
-      Deque<WaitingRequest> requests, Map<Object, Double> reserved)
+      WaitingRequests requests, Map<Object, Double> reserved) throws InterruptedException {
+    if (requests.isEmpty()) {
+      return;
+    }
+
+    requests.process(
+        waiting -> {
+          ResourceRequest request = waiting.getResourceRequest();
+          if (!areResourcesAvailable(request.getResourceSet(), reserved)) {
+            if (preventLocalStarvation) {
+              reserveFor(request, reserved);
+            }
+            return false;
+          }
+          try {
+            waiting.getResourceLatch().setWorker(incrementResources(request));
+          } catch (IOException e) {
+            // Only this request failed, not the action on whose thread the queue is processed.
+            waiting.getResourceLatch().setFailure(e);
+          }
+          waiting.getResourceLatch().getLatch().countDown();
+          return true;
+        },
+        resource -> isExhausted(resource, reserved));
+  }
+
+  private synchronized void reserveForAll(WaitingRequests requests, Map<Object, Double> reserved)
       throws InterruptedException {
     if (requests.isEmpty()) {
       return;
     }
 
-    Iterator<WaitingRequest> iterator = requests.iterator();
-    while (iterator.hasNext()) {
-      WaitingRequest request = iterator.next();
-      if (request.getResourceLatch().getLatch().getCount() != 0) {
-        if (areResourcesAvailable(request.getResourceRequest().getResourceSet(), reserved)) {
-          try {
-            Worker worker = incrementResources(request.getResourceRequest());
-            request.getResourceLatch().setWorker(worker);
-          } catch (IOException e) {
-            // Only this request failed, not the action on whose thread the queue is processed.
-            request.getResourceLatch().setFailure(e);
-          }
-          request.getResourceLatch().getLatch().countDown();
-          iterator.remove();
-        } else if (preventLocalStarvation) {
-          reserveFor(request, reserved);
-        }
-      } else {
-        // Cancelled by other side.
-        iterator.remove();
-      }
-    }
+    requests.process(
+        waiting -> {
+          reserveFor(waiting.getResourceRequest(), reserved);
+          return false;
+        },
+        resource -> isExhausted(resource, reserved));
   }
 
   /**
-   * Adds to {@code reserved} what requests behind {@code waiting} have to leave to it.
+   * Returns whether nothing is left of the {@link #firstCollected} resource of a request. During a
+   * pass over the waiting requests, that doesn't change anymore: resources only become free before
+   * it, and what is reserved stays reserved.
+   */
+  private synchronized boolean isExhausted(Object resource, Map<Object, Double> reserved) {
+    if (resource instanceof WorkerKey workerKey) {
+      return !isWorkerAvailable(workerKey, reserved);
+    }
+    Double amount = reserved.get(resource);
+    return amount != null && amount == Double.POSITIVE_INFINITY;
+  }
+
+  /**
+   * Adds to {@code reserved} what requests behind {@code request} have to leave to it.
    *
    * <p>A request collects its resources in a fixed order: worker, test slots, extra resources,
    * memory, CPUs. It keeps the amounts that it can already get. All that is left of the first
    * resource that it can't get is reserved for it too, so nobody passes it there. What comes later
-   * in the order is left to others, as {@code waiting} couldn't use it yet. This way,
+   * in the order is left to others, as {@code request} couldn't use it yet. This way,
    *
    * <ul>
    *   <li>each request gets its turn: nobody takes what it keeps, and enough of what it is missing
@@ -722,10 +831,8 @@ public class ResourceManager implements ResourceEstimator {
    *
    * <p>Nothing is reserved for dynamic requests, as the newest of them go first on purpose.
    */
-  private synchronized void reserveFor(WaitingRequest waiting, Map<Object, Double> reserved) {
-    ResourceRequest request = waiting.getResourceRequest();
-    if (request.getPriority() != ResourcePriority.LOCAL
-        || waiting.getResourceLatch().getLatch().getCount() == 0) {
+  private synchronized void reserveFor(ResourceRequest request, Map<Object, Double> reserved) {
+    if (request.getPriority() != ResourcePriority.LOCAL) {
       return;
     }
 
@@ -734,6 +841,22 @@ public class ResourceManager implements ResourceEstimator {
     if (collect(resources, reserved, kept)) {
       kept.forEach((resource, amount) -> reserved.merge(resource, amount, Double::sum));
     }
+  }
+
+  /** Returns the key of the resource with which {@link #collect} starts. */
+  private static Object firstCollected(ResourceSet resources) {
+    if (resources.getWorkerKey() != null) {
+      return resources.getWorkerKey();
+    }
+    if (resources.getLocalTestCount() > 0) {
+      return LOCAL_TEST_COUNT;
+    }
+    return resources.getResources().entrySet().stream()
+        .filter(resource -> resource.getValue() != 0)
+        .map(Map.Entry::getKey)
+        .min(COLLECTION_ORDER)
+        .<Object>map(name -> name)
+        .orElse(NOTHING);
   }
 
   /**
@@ -873,8 +996,8 @@ public class ResourceManager implements ResourceEstimator {
 
   private synchronized boolean isWorkerAvailable(
       WorkerKey workerKey, Map<Object, Double> reserved) {
-    double reservedWorkers = reserved.getOrDefault(workerKey, 0.0);
-    if (reservedWorkers == 0) {
+    Double reservedWorkers = reserved.get(workerKey);
+    if (reservedWorkers == null) {
       return workerPool.hasAvailableQuota(workerKey);
     }
     return workerPool.getMaxTotalPerKey(workerKey) - workerPool.getNumActive(workerKey)
