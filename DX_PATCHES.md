@@ -332,8 +332,10 @@ Filed upstream:
   one", a sandboxed worker whose sandbox can't be cleaned for the next request, because it holds a
   file of an earlier request open (another JDK's `jrt-fs.jar`), is replaced by a newly created
   worker, at most once per request. An idle worker isn't used, since it often has the same file
-  open. Without this, keeping workers alive exposes #33112 (every later request to that worker
-  fails with PREPARE_FAILURE), which #33882 fixes upstream.
+  open. If the replaced worker was marked to be evicted because of memory pressure, so is the new
+  one. Adapted: not if the replaced worker was also retired, which never shrinks the pool here.
+  Without this, keeping workers alive exposes #33112 (every later request to that worker fails with
+  PREPARE_FAILURE), which #33882 fixes upstream.
 - Keep unchanged copies of inputs in the sandbox of a worker (Windows without symlinks) (#33113,
   written anew for the older sandbox code here). A copy that still has the size and digest of its
   input is neither deleted nor copied again, so a worker can hold it open. The digest of a copy is

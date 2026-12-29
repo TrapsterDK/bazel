@@ -553,6 +553,40 @@ public class WorkerPoolTest {
   }
 
   @Test
+  public void testReplace_workerPendingEviction_shrinksPoolOnReturn() throws Exception {
+    WorkerKey workerKey = createWorkerKey(fileSystem, "mnem", false);
+    Worker worker1 = workerPool.borrowWorker(workerKey);
+    Worker worker2 = workerPool.borrowWorker(workerKey);
+    worker1.getStatus().maybeUpdateStatus(Status.PENDING_KILL_DUE_TO_MEMORY_PRESSURE);
+
+    // Doesn't wait for worker2, although the pool is full.
+    Worker worker3 = workerPool.replaceWorker(worker1);
+
+    assertThat(worker3.getWorkerId()).isEqualTo(3);
+    assertThat(workerPool.getNumActive(workerKey)).isEqualTo(2);
+    workerPool.returnWorker(workerKey, worker3);
+    verify(factoryMock).destroyWorker(workerKey, worker3);
+    assertThat(workerPool.getMaxTotalPerKey(workerKey)).isEqualTo(1);
+    assertThat(workerPool.getNumActive(workerKey)).isEqualTo(1);
+    workerPool.returnWorker(workerKey, worker2);
+    assertThat(workerPool.getIdleWorkers()).containsExactly(2);
+  }
+
+  @Test
+  public void testReplace_retiredWorkerPendingEviction_keepsPoolSize() throws Exception {
+    WorkerKey workerKey = createWorkerKey(fileSystem, "mnem", false);
+    Worker worker1 = workerPool.borrowWorker(workerKey);
+    workerPool.retireWorkers();
+    worker1.getStatus().maybeUpdateStatus(Status.PENDING_KILL_DUE_TO_MEMORY_PRESSURE);
+
+    Worker worker2 = workerPool.replaceWorker(worker1);
+    workerPool.returnWorker(workerKey, worker2);
+
+    assertThat(workerPool.getMaxTotalPerKey(workerKey)).isEqualTo(2);
+    assertThat(workerPool.getIdleWorkers()).containsExactly(2);
+  }
+
+  @Test
   public void testReplace_keepsWorkerActiveIfNoNewOneCanBeCreated() throws Exception {
     WorkerKey workerKey = createWorkerKey(fileSystem, "mnem", false);
     Worker worker = workerPool.borrowWorker(workerKey);

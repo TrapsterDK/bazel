@@ -209,7 +209,9 @@ public class WorkerPoolImpl implements WorkerPool {
    *       a freeing up of quota, in this case it signals for any pending request to continue and
    *       effectively taking over this quota.
    *   <li>Replacing worker: Destroys this active worker and hands its quota to a new one. Neither
-   *       the idle workers nor the pending requests are affected.
+   *       the idle workers nor the pending requests are affected. If the replaced worker was marked
+   *       to be evicted, so is the new one: it still serves the current request, and the pool is
+   *       shrunk when it is returned. As when invalidating, a retired worker doesn't shrink it.
    * </ul>
    */
   private class WorkerKeyPool {
@@ -438,7 +440,10 @@ public class WorkerPoolImpl implements WorkerPool {
       synchronized (this) {
         isReplaced = activeSet.remove(worker);
         if (isReplaced) {
-          retiredWorkers.remove(worker);
+          boolean retired = retiredWorkers.remove(worker);
+          if (!retired && worker.getStatus().isPendingEviction()) {
+            newWorker.getStatus().maybeUpdateStatus(Status.PENDING_KILL_DUE_TO_MEMORY_PRESSURE);
+          }
           activeSet.add(newWorker);
         }
       }
