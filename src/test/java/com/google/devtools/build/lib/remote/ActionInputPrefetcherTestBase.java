@@ -97,6 +97,8 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.AbstractOwnableSynchronizer;
 import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.junit.Before;
@@ -860,10 +862,20 @@ public abstract class ActionInputPrefetcherTestBase {
     verify(fs, times(1)).renameTo(any(), eq(path.asFragment()));
   }
 
-  /** Waits until the thread has either finished or waits for a lock held by another thread. */
+  /**
+   * Waits until the thread has either finished or waits for a lock held by another thread. A
+   * cancellation waits for a {@link ReentrantLock}, the others for a {@link
+   * ReentrantReadWriteLock}.
+   */
   protected static void awaitFinishedOrWaitingForLock(Thread thread) {
+    long deadline = System.nanoTime() + Duration.ofMinutes(1).toNanos();
     while (thread.isAlive()
-        && !(LockSupport.getBlocker(thread) instanceof AbstractOwnableSynchronizer)) {
+        && !(LockSupport.getBlocker(thread) instanceof AbstractOwnableSynchronizer blocker
+            && (blocker.getClass().getEnclosingClass() == ReentrantLock.class
+                || blocker.getClass().getEnclosingClass() == ReentrantReadWriteLock.class))) {
+      if (System.nanoTime() > deadline) {
+        throw new AssertionError(thread + " neither finished nor waited for a lock");
+      }
       Thread.onSpinWait();
     }
   }
