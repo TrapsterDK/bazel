@@ -90,7 +90,6 @@ import com.google.devtools.build.lib.util.CommandDescriptionForm;
 import com.google.devtools.build.lib.util.CommandFailureUtils;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.EnvVar;
-import com.google.devtools.build.lib.util.ExitCode;
 import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.OptionsUtils;
@@ -262,12 +261,14 @@ public class RunCommand implements BlazeCommand {
 
     // The user must at the least specify an executable target.
     if (targetAndArgs.isEmpty()) {
+      BlazeCommandResult result =
+          reportAndCreateFailureResult(
+              env, "Must specify a target to run", Code.NO_TARGET_SPECIFIED);
       env.getReporter()
           .post(
               new RunBuildCompleteEvent(
-                  ExitCode.COMMAND_LINE_ERROR, env.getRuntime().getClock().currentTimeMillis()));
-      return reportAndCreateFailureResult(
-          env, "Must specify a target to run", Code.NO_TARGET_SPECIFIED);
+                  result.getDetailedExitCode(), env.getRuntime().getClock().currentTimeMillis()));
+      return result;
     }
     String targetString = targetAndArgs.get(0);
     RunUnder runUnder = options.getOptions(CoreOptions.class).getRunUnder();
@@ -277,9 +278,7 @@ public class RunCommand implements BlazeCommand {
       builtTargets = runBuild(env, options, targetString, runUnder);
     } catch (RunCommandException e) {
       env.getReporter()
-          .post(
-              new RunBuildCompleteEvent(
-                  e.result.getDetailedExitCode().getExitCode(), e.finishTimeMillis));
+          .post(new RunBuildCompleteEvent(e.result.getDetailedExitCode(), e.finishTimeMillis));
       return e.result;
     }
     ImmutableList.Builder<BuildEventId> runCompleteChildrenEvents =
@@ -294,7 +293,9 @@ public class RunCommand implements BlazeCommand {
             new RunBuildCompleteEvent(
                 // If the build returned non-zero exit code, an error would have already been
                 // thrown.
-                ExitCode.SUCCESS, builtTargets.stopTime, runCompleteChildrenEvents.build()));
+                DetailedExitCode.success(),
+                builtTargets.stopTime,
+                runCompleteChildrenEvents.build()));
     ImmutableList<String> argsFromResidue =
         ImmutableList.copyOf(targetAndArgs.subList(1, targetAndArgs.size()));
     RunCommandLine runCommandLine;

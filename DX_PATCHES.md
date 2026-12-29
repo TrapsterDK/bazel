@@ -785,6 +785,11 @@ Not filed yet:
   Bazel now does itself. In one coverage run of rules_dx, that was 4,423 of 129,293 spawns.
 - Rerun a test with coverage when `--experimental_split_coverage_postprocessing` changes (same
   branch). The flag was missing from the action key, so results from before the change were reused.
+- Put the failure detail on every `finished` event of the build event protocol (branch
+  `dx-finished-event-failure-detail`). Only `build` had it: `test`, `run`, `query` and `fetch` only
+  sent the exit code, and a command that failed before it started, for example on a bad option or an
+  unknown module, sent no `finished` event. Adapted: an early exit still runs the idle tasks
+  (#33929), and its `started` event still says why the server was started (#33964).
 
 Kept until the base has the upstream fix, which needs master code that the base lacks:
 
