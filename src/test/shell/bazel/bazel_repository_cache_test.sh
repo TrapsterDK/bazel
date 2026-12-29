@@ -36,6 +36,10 @@ function tear_down() {
     lock_holder=
   fi
   shutdown_server
+  # Garbage collection keeps running in the server after a command returns, as
+  # an idle task, and may recreate files in the cache. `bazel shutdown` waits for
+  # the server to exit, so nothing writes to the cache while it is deleted.
+  bazel shutdown
   rm -rf "$repo_cache_dir"
 }
 
