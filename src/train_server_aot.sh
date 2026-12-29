@@ -46,7 +46,7 @@ mkdir -p "${tmp}/bin" "${tmp}/cas"
 until [[ -e "${RUNNER_TEMP}/dx-free-disk/status" ]]; do sleep 2; done
 
 TRAIN_BAZEL=$(command -v bazel)
-TRAIN_BASE=$("${TRAIN_BAZEL}" info output_base 2> /dev/null)
+TRAIN_BASE=$("${TRAIN_BAZEL}" info output_base)
 export TRAIN_BAZEL TRAIN_BASE
 [[ "${TRAIN_BASE}" == /*/* && -d "${TRAIN_BASE}/server" ]]
 cp "${mine}/train_server_aot_bazel.py" "${tmp}/bin/bazel"
