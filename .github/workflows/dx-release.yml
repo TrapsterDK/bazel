@@ -215,7 +215,6 @@ jobs:
           # Cross-built on Intel: hosted macOS arm64 runners are often out of capacity, and the
           # target platform selects the arm64 embedded JDK. smoke-darwin-arm64 runs it natively.
           - {platform: darwin-arm64, os: macos-15-intel, target: "//src:bazel", out: bazel, flags: "--platforms=@apple_support//platforms:darwin_arm64", cross: true}
-          - {platform: darwin-x86_64, os: macos-15-intel, target: "//src:bazel", out: bazel}
           - {platform: windows-x86_64, os: windows-2022, target: "//src:bazel.exe", out: bazel.exe, flags: "--copt=-w --host_copt=-w", ext: .exe}
           - {platform: windows-arm64, os: windows-2022, target: "//src:bazel.exe", out: bazel.exe, flags: "--copt=-w --host_copt=-w --config=windows_arm64", ext: .exe, cross: true}
     runs-on: ${{ matrix.os }}
@@ -427,7 +426,7 @@ jobs:
           expected=".github/workflows/dx-release.yml $GITHUB_SHA completed success"
           [[ "$actual" == "$expected" ]] || { echo "run is '$actual', not '$expected'" >&2; exit 1; }
           mkdir dist
-          for platform in darwin-arm64 darwin-x86_64 linux-arm64 linux-x86_64 windows-arm64 windows-x86_64; do
+          for platform in darwin-arm64 linux-arm64 linux-x86_64 windows-arm64 windows-x86_64; do
             # A job that was run again can have left an older artifact with the same name.
             artifact=$(gh api "$run/artifacts?name=bazel-$platform&per_page=100" \
               --jq '.artifacts | max_by(.created_at) | select(. != null and (.expired | not)) | "\(.id) \(.digest)"')
@@ -443,7 +442,7 @@ jobs:
       - name: Check that all binaries of this tag are there
         shell: bash
         run: |
-          diff <(ls dist | LC_ALL=C sort) <(printf "bazel-$TAG-%s\n" darwin-arm64 darwin-x86_64 \
+          diff <(ls dist | LC_ALL=C sort) <(printf "bazel-$TAG-%s\n" darwin-arm64 \
             linux-arm64 linux-x86_64 windows-arm64.exe windows-x86_64.exe | LC_ALL=C sort)
       - name: Checksums
         working-directory: dist
