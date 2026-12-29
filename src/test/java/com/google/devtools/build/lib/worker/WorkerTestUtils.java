@@ -336,7 +336,7 @@ public class WorkerTestUtils {
       }
 
       @Override
-      public boolean hasAvailableQuota(WorkerKey key) {
+      public boolean hasAvailableQuota(WorkerKey key, double availableMemoryMb) {
         return true;
       }
 
@@ -345,6 +345,12 @@ public class WorkerTestUtils {
           throws InterruptedException {
         return ImmutableSet.of();
       }
+
+      @Override
+      public void evictExtraWorkers(double availableMemoryMb) {}
+
+      @Override
+      public void destroyEvictedWorkers() {}
 
       @Override
       public ImmutableSet<Integer> getIdleWorkers() throws InterruptedException {
@@ -363,7 +369,7 @@ public class WorkerTestUtils {
       public void invalidateWorker(Worker worker) throws InterruptedException {}
 
       @Override
-      public void reset() {}
+      public void reset(int totalMemoryLimitMb) {}
 
       @Override
       public void close() {}

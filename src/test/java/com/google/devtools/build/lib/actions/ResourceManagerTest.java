@@ -16,7 +16,11 @@ package com.google.devtools.build.lib.actions;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -710,7 +714,7 @@ public final class ResourceManagerTest {
   @Test
   public void acquireResources_workerFailsToStart_keepsNoResources() throws Exception {
     WorkerPool workerPool = mock(WorkerPool.class);
-    when(workerPool.hasAvailableQuota(any())).thenReturn(true);
+    when(workerPool.hasAvailableQuota(any(), anyDouble())).thenReturn(true);
     when(workerPool.borrowWorker(any())).thenThrow(new IOException("failed to start"));
     manager.setWorkerPool(workerPool);
 
@@ -724,7 +728,7 @@ public final class ResourceManagerTest {
   @Test
   public void waitingRequest_workerFailsToStart_failsAloneAndLetsOthersGoOn() throws Exception {
     WorkerPool workerPool = mock(WorkerPool.class);
-    when(workerPool.hasAvailableQuota(any())).thenReturn(true);
+    when(workerPool.hasAvailableQuota(any(), anyDouble())).thenReturn(true);
     when(workerPool.borrowWorker(any())).thenThrow(new IOException("failed to start"));
     manager.setWorkerPool(workerPool);
     ResourceHandle running = acquire(/* ram= */ 0, /* cpu= */ 1, /* tests= */ 0);
@@ -942,10 +946,113 @@ public final class ResourceManagerTest {
   }
 
   @Test
+  public void testWorkerQuota_onlyAskedWhenOtherResourcesAreAvailable() throws Exception {
+    WorkerPool workerPool = mock(WorkerPool.class);
+    WorkerKey workerKey = createWorkerKey("dummy");
+    manager.setWorkerPool(workerPool);
+    manager.setAvailableResources(ResourceSet.create(1000, 1, /* localTestCount= */ 1));
+    ResourceSet resources =
+        ResourceSet.create(
+            ImmutableMap.of(ResourceSet.MEMORY, 0.0, ResourceSet.CPU, 1.0),
+            /* localTestCount= */ 0,
+            workerKey);
+
+    try (ResourceHandle unused = acquire(0, 1, 0)) {
+      assertThat(manager.areResourcesAvailable(resources)).isFalse();
+      verify(workerPool, never()).hasAvailableQuota(any(), anyDouble());
+    }
+
+    assertThat(manager.areResourcesAvailable(resources)).isFalse();
+    verify(workerPool).hasAvailableQuota(eq(workerKey), anyDouble());
+    when(workerPool.hasAvailableQuota(eq(workerKey), anyDouble())).thenReturn(true);
+    assertThat(manager.areResourcesAvailable(resources)).isTrue();
+  }
+
+  @Test
+  public void testWorkerQuota_getsMemoryThatIsNotReserved() throws Exception {
+    WorkerPool workerPool = mock(WorkerPool.class);
+    WorkerKey workerKey = createWorkerKey("dummy");
+    manager.setWorkerPool(workerPool);
+    manager.setAvailableResources(ResourceSet.create(1000, 2, /* localTestCount= */ 1));
+
+    try (ResourceHandle unused = acquire(300, 1, 0)) {
+      var unusedAvailable =
+          manager.areResourcesAvailable(
+              ResourceSet.create(ImmutableMap.of(), /* localTestCount= */ 0, workerKey));
+    }
+
+    verify(workerPool).hasAvailableQuota(workerKey, 700);
+    verify(workerPool).evictExtraWorkers(700);
+  }
+
+  @Test
+  public void testEvictedWorkers_destroyedWithoutLock() throws Exception {
+    WorkerPool workerPool = mock(WorkerPool.class);
+    AtomicInteger evicted = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              assertThat(Thread.holdsLock(manager)).isTrue();
+              evicted.incrementAndGet();
+              return null;
+            })
+        .when(workerPool)
+        .evictExtraWorkers(anyDouble());
+    doAnswer(
+            invocation -> {
+              assertThat(Thread.holdsLock(manager)).isFalse();
+              evicted.set(0);
+              return null;
+            })
+        .when(workerPool)
+        .destroyEvictedWorkers();
+    manager.setWorkerPool(workerPool);
+    manager.setAvailableResources(ResourceSet.create(1000, 1, /* localTestCount= */ 1));
+
+    ResourceHandle first = acquire(0, 1, 0);
+    verify(workerPool).evictExtraWorkers(anyDouble());
+    assertThat(evicted.get()).isEqualTo(0);
+    CountDownLatch done = new CountDownLatch(1);
+    TestThread thread =
+        new TestThread(
+            () -> {
+              try (ResourceHandle unused = acquire(0, 1, 0)) {
+                done.await();
+              }
+            });
+    thread.start();
+    while (manager.getWaitCount() == 0) {
+      Thread.sleep(1);
+    }
+    // Admits the other request.
+    first.close();
+    verify(workerPool, times(2)).evictExtraWorkers(anyDouble());
+    assertThat(evicted.get()).isEqualTo(0);
+    done.countDown();
+    thread.joinAndAssertState(10000);
+  }
+
+  @Test
+  public void testWorkerQuota_askedForTestAllowedDespiteUnavailableResources() throws Exception {
+    WorkerPool workerPool = mock(WorkerPool.class);
+    WorkerKey workerKey = createWorkerKey("dummy");
+    manager.setWorkerPool(workerPool);
+    manager.setAllowOneActionOnResourceUnavailable(true);
+    ResourceSet resources =
+        ResourceSet.create(
+            ImmutableMap.of(ResourceSet.MEMORY, 0.0, ResourceSet.CPU, 2.0),
+            /* localTestCount= */ 1,
+            workerKey);
+
+    assertThat(manager.areResourcesAvailable(resources)).isFalse();
+    when(workerPool.hasAvailableQuota(eq(workerKey), anyDouble())).thenReturn(true);
+    assertThat(manager.areResourcesAvailable(resources)).isTrue();
+  }
+
+  @Test
   public void testUnavailableCpuFailsWhenWorkerQuotaUnavailable() throws Exception {
     WorkerPool workerPool = mock(WorkerPool.class);
     WorkerKey workerKey = createWorkerKey("dummy");
-    when(workerPool.hasAvailableQuota(workerKey)).thenReturn(false);
+    when(workerPool.hasAvailableQuota(eq(workerKey), anyDouble())).thenReturn(false);
     manager.setWorkerPool(workerPool);
     ResourceSet resources =
         ResourceSet.create(

@@ -45,13 +45,16 @@ public interface WorkerPool {
   /**
    * Returns whether there is quota available to create or use an existing worker.
    *
-   * <p>It is essentially #getMaxTotalPerKey() - #getNumActive() > 0, but meant to be handled
-   * atomically to prevent internal race conditions.
+   * <p>Callers must only ask if nothing but the worker is missing to run a request: the pool may
+   * use the time since it first refused one to decide whether to grow. If it refuses, at least one
+   * worker is active, so callers have to ask again when a worker was returned or invalidated.
    *
    * @param key the worker key.
+   * @param availableMemoryMb the memory that running actions haven't reserved. The memory of idle
+   *     and active workers is not subtracted.
    * @return whether there is quota available to either get an existing or create a new worker.
    */
-  boolean hasAvailableQuota(WorkerKey key);
+  boolean hasAvailableQuota(WorkerKey key, double availableMemoryMb);
 
   /**
    * Evicts specified workers from the pool, destroying them.
@@ -63,6 +66,20 @@ public interface WorkerPool {
    */
   ImmutableSet<Integer> evictWorkers(ImmutableSet<Integer> workerIdsToEvict)
       throws InterruptedException;
+
+  /**
+   * Evicts idle workers that were only started because there was memory for them, if there is none
+   * any more. This is quick: the processes run until {@link #destroyEvictedWorkers} is called.
+   *
+   * @param availableMemoryMb see {@link #hasAvailableQuota}.
+   */
+  void evictExtraWorkers(double availableMemoryMb);
+
+  /**
+   * Destroys the workers that {@link #evictExtraWorkers} evicted, and waits for them to exit.
+   * Callers shouldn't hold a lock that others need to get a worker.
+   */
+  void destroyEvictedWorkers();
 
   /** Returns the idle workers in the pool (note that these workers can still become active). */
   ImmutableSet<Integer> getIdleWorkers() throws InterruptedException;
@@ -89,7 +106,13 @@ public interface WorkerPool {
    */
   void invalidateWorker(Worker worker) throws InterruptedException;
 
-  void reset();
+  /**
+   * Prepares the pool for a new build.
+   *
+   * @param totalMemoryLimitMb the memory that all workers may use together, or 0 for no limit. With
+   *     a limit, it decides instead of the available memory whether there is room for more workers.
+   */
+  void reset(int totalMemoryLimitMb);
 
   void close();
 }

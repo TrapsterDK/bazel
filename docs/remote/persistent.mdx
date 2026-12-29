@@ -66,8 +66,13 @@ fallbacks.
 
 ## Choosing number of workers {#number-of-workers}
 
-The default number of worker instances per mnemonic is 4, but can be adjusted
-with the
+By default, Bazel starts up to 4 worker instances per mnemonic and flag set (see
+below). It starts another one when requests had to wait for a worker as long as
+the first request of a worker takes on average, if the memory that it measured
+for the workers shows that there is room for it. With
+[`--experimental_total_worker_memory_limit_mb`](/reference/command-line-reference#flag--experimental_total_worker_memory_limit_mb),
+that limit decides whether there is room. You can set a fixed limit
+instead with the
 [`worker_max_instances`](/reference/command-line-reference#flag--worker_max_instances)
 flag. There is a trade-off between making good use of the available CPUs and the
 amount of JIT compilation and cache hits you get. With more workers, more
@@ -76,8 +81,8 @@ caches. If you have a small number of targets to build, a single worker may give
 the best trade-off between compilation speed and resource usage (for example,
 see [issue #8586](https://github.com/bazelbuild/bazel/issues/8586).
 The `worker_max_instances` flag sets the maximum number of worker instances per
-mnemonic and flag set (see below), so in a mixed system you could end up using
-quite a lot of memory if you keep the default value. For incremental builds the
+mnemonic and flag set, so in a mixed system you could end up using quite a lot
+of memory if you set a high value. For incremental builds the
 benefit of multiple worker instances is even smaller.
 
 This graph shows the from-scratch compilation times for Bazel (target

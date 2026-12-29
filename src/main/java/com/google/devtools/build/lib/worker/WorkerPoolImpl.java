@@ -16,19 +16,27 @@ package com.google.devtools.build.lib.worker;
 
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.flogger.GoogleLogger;
+import com.google.devtools.build.lib.clock.BlazeClock;
+import com.google.devtools.build.lib.clock.Clock;
+import com.google.devtools.build.lib.worker.WorkerProcessMetricsCollector.WorkerMemory;
 import com.google.devtools.build.lib.worker.WorkerProcessStatus.Status;
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.OptionalLong;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.BlockingDeque;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -46,20 +54,45 @@ public class WorkerPoolImpl implements WorkerPool {
 
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
+  /** Lets the pool choose the number of workers. The flag doesn't accept negative numbers. */
+  private static final int AUTO_SIZED = -1;
+
   /** Unless otherwise specified, the max number of workers per WorkerKey. */
-  private static final int DEFAULT_MAX_SINGLEPLEX_WORKERS = 4;
+  private static final int DEFAULT_MAX_SINGLEPLEX_WORKERS = AUTO_SIZED;
+
+  /** How many workers an auto-sized pool starts without looking at whether they are worth it. */
+  private static final int INITIAL_AUTO_SIZED_WORKERS = 4;
 
   /** Unless otherwise specified, the max number of multiplex workers per WorkerKey. */
   private static final int DEFAULT_MAX_MULTIPLEX_WORKERS = 8;
 
   private final WorkerFactory factory;
+  private final Clock clock;
+  private final WorkerProcessMetricsCollector metricsCollector;
 
   private final ImmutableMap<String, Integer> singleplexMaxInstances;
   private final ImmutableMap<String, Integer> multiplexMaxInstances;
   private final ConcurrentHashMap<WorkerKey, WorkerKeyPool> pools = new ConcurrentHashMap<>();
 
+  /** Workers that no longer belong to a pool, but haven't been destroyed yet. */
+  private final Queue<Worker> evictedWorkers = new ConcurrentLinkedQueue<>();
+
+  /** The memory that the user allows for all workers, or 0 if there is no such limit. */
+  private volatile long totalMemoryLimitKb = 0;
+
   public WorkerPoolImpl(WorkerFactory factory, WorkerPoolConfig config) {
+    this(factory, config, BlazeClock.instance(), WorkerProcessMetricsCollector.instance());
+  }
+
+  @VisibleForTesting
+  WorkerPoolImpl(
+      WorkerFactory factory,
+      WorkerPoolConfig config,
+      Clock clock,
+      WorkerProcessMetricsCollector metricsCollector) {
     this.factory = factory;
+    this.clock = clock;
+    this.metricsCollector = metricsCollector;
     this.singleplexMaxInstances =
         getMaxInstances(config.getWorkerMaxInstances(), DEFAULT_MAX_SINGLEPLEX_WORKERS);
     this.multiplexMaxInstances =
@@ -90,8 +123,8 @@ public class WorkerPoolImpl implements WorkerPool {
   }
 
   @Override
-  public boolean hasAvailableQuota(WorkerKey key) {
-    return getPool(key).hasAvailableQuota();
+  public boolean hasAvailableQuota(WorkerKey key, double availableMemoryMb) {
+    return getPool(key).hasAvailableQuota(availableMemoryMb);
   }
 
   @Override
@@ -104,6 +137,41 @@ public class WorkerPoolImpl implements WorkerPool {
             .flatMap(p -> p.evictWorkers(workerIdsToEvict).stream())
             .collect(toImmutableSet());
     return workerIdsToEvict.stream().filter(evictedWorkerIds::contains).collect(toImmutableSet());
+  }
+
+  @Override
+  public void evictExtraWorkers(double availableMemoryMb) {
+    // This runs for every request, and usually there is nothing to evict.
+    if (pools.values().stream().noneMatch(WorkerKeyPool::hasExtraIdleWorkers)) {
+      return;
+    }
+    // Workers that were evicted before, but still run, already make room.
+    WorkerMemory memory = metricsCollector.getLastWorkerMemory(/* countEvicted= */ false);
+    if (memory.totalInKb().isEmpty()) {
+      // There may be enough memory. A later request decides, once all keys are measured.
+      return;
+    }
+    double excessKb = memory.totalInKb().getAsLong() - getMemoryForWorkersKb(availableMemoryMb);
+    for (WorkerKeyPool pool : pools.values()) {
+      Long workerKb = memory.largestInKb().get(pool.key.hashCode());
+      while (excessKb > 0 && workerKb != null && pool.hasExtraIdleWorkers()) {
+        Worker worker = pool.pollExtraIdleWorker(workerKb);
+        if (worker == null) {
+          break;
+        }
+        worker.getStatus().maybeUpdateStatus(Status.PENDING_KILL_DUE_TO_MEMORY_PRESSURE);
+        evictedWorkers.add(worker);
+        excessKb -= workerKb;
+      }
+    }
+  }
+
+  @Override
+  public void destroyEvictedWorkers() {
+    Worker worker;
+    while ((worker = evictedWorkers.poll()) != null) {
+      factory.destroyWorker(worker.getWorkerKey(), worker);
+    }
   }
 
   @Override
@@ -129,7 +197,9 @@ public class WorkerPoolImpl implements WorkerPool {
   }
 
   @Override
-  public void reset() {
+  public void reset(int totalMemoryLimitMb) {
+    // The same unit as in WorkerLifecycleManager, which would evict what is started beyond it.
+    totalMemoryLimitKb = totalMemoryLimitMb * 1000L;
     for (WorkerKeyPool pool : pools.values()) {
       pool.reset();
     }
@@ -140,6 +210,15 @@ public class WorkerPoolImpl implements WorkerPool {
     for (WorkerKeyPool pool : pools.values()) {
       pool.close();
     }
+    destroyEvictedWorkers();
+  }
+
+  /**
+   * Returns the memory that auto-sized pools may fill. With a limit for the workers, the memory
+   * that actions can reserve is not meant for them, and may be much less.
+   */
+  private double getMemoryForWorkersKb(double availableMemoryMb) {
+    return totalMemoryLimitKb > 0 ? totalMemoryLimitKb : availableMemoryMb * 1024;
   }
 
   private WorkerKeyPool getPool(WorkerKey key) {
@@ -188,10 +267,19 @@ public class WorkerPoolImpl implements WorkerPool {
    *       a freeing up of quota, in this case it signals for any pending request to continue and
    *       effectively taking over this quota.
    * </ul>
+   *
+   * <p>Without a limit from the user, a singleplex pool sizes itself. It starts with {@link
+   * #INITIAL_AUTO_SIZED_WORKERS}, and starts another worker once requests have been blocked only by
+   * the missing worker for as long as an average first request takes. That is more than a new
+   * worker costs, as it includes useful work. The time counts from the first blocked request,
+   * however many are waiting. The new worker must also fit in the memory, going by what was
+   * measured for the existing ones. When the memory is needed for something else, idle workers
+   * above the initial number are evicted.
    */
   private class WorkerKeyPool {
 
     private final WorkerKey key;
+    private final boolean autoSized;
     private final int max;
     // The number of workers in use.
     private final AtomicInteger acquired = new AtomicInteger(0);
@@ -218,16 +306,49 @@ public class WorkerPoolImpl implements WorkerPool {
 
     private final Set<Worker> activeSet = new HashSet<>();
 
+    // The fields below are only used to size the pool, and guarded by its lock.
+
+    /** When the active workers that haven't finished a request yet were started. */
+    private final Map<Worker, Long> firstRequestStartNanos = new HashMap<>();
+
+    // The whole first request counts as the cost of a worker, not only the part that is longer than
+    // in later requests. Requests differ, so that part can look like nothing by chance.
+    private long firstRequests = 0;
+    private long firstRequestsNanos = 0;
+
+    /** Since when requests have been blocked only by a missing worker, or null if they aren't. */
+    @Nullable private Long blockedSinceNanos = null;
+
+    private boolean refusedSinceLastReturn = false;
+
+    /**
+     * The memory of the largest worker when idle ones were evicted in this build. The remaining
+     * workers can be smaller, so without this the pool could start and evict the same number of
+     * workers again and again.
+     */
+    private long largestAtEvictionKb = 0;
+
     public WorkerKeyPool(WorkerKey key, int max) {
       this.key = key;
-      this.max = max;
+      this.autoSized = max == AUTO_SIZED;
+      this.max = autoSized ? Integer.MAX_VALUE : max;
     }
 
     private synchronized Set<Integer> evictWorkers(Set<Integer> workerIdsToEvict) {
       Set<Integer> evictedWorkerIds = new HashSet<>();
+      Long largestKb =
+          autoSized
+              ? metricsCollector
+                  .getLastWorkerMemory(/* countEvicted= */ true)
+                  .largestInKb()
+                  .get(key.hashCode())
+              : null;
       for (Worker worker : idleWorkers) {
         if (workerIdsToEvict.contains(worker.getWorkerId())) {
           evictedWorkerIds.add(worker.getWorkerId());
+          if (largestKb != null) {
+            largestAtEvictionKb = Math.max(largestAtEvictionKb, largestKb);
+          }
           worker.getStatus().maybeUpdateStatus(Status.PENDING_KILL_DUE_TO_MEMORY_PRESSURE);
           invalidateWorker(worker, /* shouldShrinkPool= */ true);
           idleWorkers.remove(worker);
@@ -249,8 +370,99 @@ public class WorkerPoolImpl implements WorkerPool {
       return max - shrunk.get();
     }
 
-    private synchronized boolean hasAvailableQuota() {
+    private synchronized boolean isBelowMax() {
       return getEffectiveMax() - getNumActive() > 0;
+    }
+
+    private synchronized boolean hasAvailableQuota(double availableMemoryMb) {
+      if (!isBelowMax()) {
+        return false;
+      }
+      // Growth is only refused while other workers are active. When one of them is returned or
+      // invalidated, the caller asks again, so no request can be stuck and no timer is needed.
+      if (!autoSized
+          || !idleWorkers.isEmpty()
+          || getNumActive() < INITIAL_AUTO_SIZED_WORKERS
+          || shouldGrow(availableMemoryMb)) {
+        return true;
+      }
+      refusedSinceLastReturn = true;
+      if (blockedSinceNanos == null) {
+        blockedSinceNanos = clock.nanoTime();
+      }
+      return false;
+    }
+
+    private boolean shouldGrow(double availableMemoryMb) {
+      if (blockedSinceNanos == null || firstRequests == 0) {
+        return false;
+      }
+      long now = clock.nanoTime();
+      if (now - blockedSinceNanos < firstRequestsNanos / firstRequests) {
+        return false;
+      }
+      if (!hasMemoryForAnotherWorker(availableMemoryMb)) {
+        // Wait as long again, instead of adding up the memory for every request.
+        blockedSinceNanos = now;
+        return false;
+      }
+      return true;
+    }
+
+    private boolean hasMemoryForAnotherWorker(double availableMemoryMb) {
+      // Evicted workers use memory until they exit.
+      WorkerMemory memory = metricsCollector.getLastWorkerMemory(/* countEvicted= */ true);
+      OptionalLong totalKb = memory.totalInKb();
+      Long workerKb = memory.largestInKb().get(key.hashCode());
+      if (totalKb.isEmpty() || workerKb == null) {
+        return false;
+      }
+      // Workers of this pool that were started a moment ago may not be registered yet. The evicted
+      // ones no longer belong to it.
+      int registered =
+          metricsCollector
+              .getLastWorkerMemory(/* countEvicted= */ false)
+              .workers()
+              .getOrDefault(key.hashCode(), 0);
+      int unregistered = Math.max(0, getNumActive() + idleWorkers.size() - registered);
+      // All workers of this pool can become as large as the evicted ones were.
+      long expectedKb = Math.max(workerKb, largestAtEvictionKb);
+      long neededKb =
+          totalKb.getAsLong()
+              + memory.workers().get(key.hashCode()) * (expectedKb - workerKb)
+              + (unregistered + 1) * expectedKb;
+      return neededKb <= getMemoryForWorkersKb(availableMemoryMb);
+    }
+
+    /**
+     * Not synchronized, as the lock can be held while a worker is destroyed, and every request asks
+     * this. Without the lock, the answer can be outdated.
+     */
+    private boolean hasExtraIdleWorkers() {
+      return autoSized
+          && !idleWorkers.isEmpty()
+          && acquired.get() + idleWorkers.size() > INITIAL_AUTO_SIZED_WORKERS;
+    }
+
+    /**
+     * Takes the worker that was idle for the longest time out of the pool, if the pool has more
+     * than the initial number of workers. The pool may grow again.
+     */
+    @Nullable
+    private synchronized Worker pollExtraIdleWorker(long largestKb) {
+      if (!hasExtraIdleWorkers()) {
+        return null;
+      }
+      largestAtEvictionKb = Math.max(largestAtEvictionKb, largestKb);
+      return idleWorkers.pollFirst();
+    }
+
+    /** Must be called whenever an active worker was returned or invalidated. */
+    private void workerReleased() {
+      if (!refusedSinceLastReturn) {
+        blockedSinceNanos = null;
+      }
+      refusedSinceLastReturn = false;
     }
 
     // Callers should atomically check to confirm that workers are available before calling this
@@ -279,9 +491,14 @@ public class WorkerPoolImpl implements WorkerPool {
 
         if (worker == null) {
           // If we were unable to get an idle worker, then either create or wait for one.
-          if (hasAvailableQuota()) {
+          // An auto-sized pool never waits here. The caller was told that there is quota, but the
+          // idle worker it was meant to get may have been evicted since.
+          // The caller holds the lock of the ResourceManager, which is needed to return a worker,
+          // so waiting for one would be a deadlock.
+          if (autoSized || isBelowMax()) {
             // No idle workers, but we have space to create another.
             acquired.incrementAndGet();
+            blockedSinceNanos = null;
           } else {
             pendingReq = new PendingWorkerRequest();
             waitingQueue.add(pendingReq);
@@ -296,7 +513,9 @@ public class WorkerPoolImpl implements WorkerPool {
         worker = pendingReq.await();
       }
 
+      Long startNanos = null;
       if (worker == null) {
+        startNanos = clock.nanoTime();
         try {
           worker = factory.create(key);
         } catch (IOException e) {
@@ -305,7 +524,12 @@ public class WorkerPoolImpl implements WorkerPool {
         }
       }
 
-      activeSet.add(worker);
+      synchronized (this) {
+        activeSet.add(worker);
+        if (startNanos != null) {
+          firstRequestStartNanos.put(worker, startNanos);
+        }
+      }
       return worker;
     }
 
@@ -324,6 +548,13 @@ public class WorkerPoolImpl implements WorkerPool {
                 "Worker %s (id %d) is not in the active set",
                 worker.getWorkerKey().getMnemonic(), worker.getWorkerId()));
       }
+
+      Long startNanos = firstRequestStartNanos.remove(worker);
+      if (startNanos != null) {
+        firstRequests++;
+        firstRequestsNanos += clock.nanoTime() - startNanos;
+      }
+      workerReleased();
 
       PendingWorkerRequest pendingReq = waitingQueue.poll();
       if (pendingReq != null) {
@@ -353,6 +584,15 @@ public class WorkerPoolImpl implements WorkerPool {
                 worker.getWorkerKey().getMnemonic(), worker.getWorkerId()));
       }
 
+      firstRequestStartNanos.remove(worker);
+      workerReleased();
+
+      if (shouldShrinkPool && autoSized) {
+        releaseQuota();
+        stopGrowth();
+        return;
+      }
+
       // We don't want to shrink the pool to 0.
       if (shouldShrinkPool && getEffectiveMax() > 1) {
         // When shrinking, there is no effective change in the availability, so there is no need to
@@ -363,6 +603,12 @@ public class WorkerPoolImpl implements WorkerPool {
       }
 
       releaseQuota();
+    }
+
+    /** Limits an auto-sized pool to the workers it has, but at least to one. */
+    private void stopGrowth() {
+      int limit = Math.max(1, getNumActive() + idleWorkers.size());
+      shrunk.set(Math.max(shrunk.get(), max - limit));
     }
 
     /** Gives the quota of a worker that no longer exists to the next pending request, if any. */
@@ -389,8 +635,11 @@ public class WorkerPoolImpl implements WorkerPool {
       return idleWorkers.stream().map(Worker::getWorkerId).collect(toImmutableSet());
     }
 
-    private void reset() {
+    private synchronized void reset() {
       shrunk.set(0);
+      blockedSinceNanos = null;
+      refusedSinceLastReturn = false;
+      largestAtEvictionKb = 0;
       logger.atInfo().log(
           "clearing shrunk values for %s (key hash %d) worker pool",
           key.getMnemonic(), key.hashCode());

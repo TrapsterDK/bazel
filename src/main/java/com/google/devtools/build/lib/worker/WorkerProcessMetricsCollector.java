@@ -32,8 +32,10 @@ import com.google.devtools.build.lib.util.OS;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nullable;
 
@@ -126,6 +128,50 @@ public class WorkerProcessMetricsCollector {
     return collectMetrics().stream()
         .filter(m -> !m.getStatus().isKilled())
         .collect(toImmutableList());
+  }
+
+  /**
+   * The memory of the live workers, going by the last measurements. All workers count as much as
+   * the largest one of their key, as new ones are still growing or haven't been measured yet.
+   *
+   * @param workers the number of live workers for each worker key hash.
+   * @param largestInKb the memory of the largest worker for each worker key hash. Keys without a
+   *     measured worker are missing.
+   */
+  record WorkerMemory(
+      ImmutableMap<Integer, Integer> workers, ImmutableMap<Integer, Long> largestInKb) {
+    /** Returns the memory of all workers, or empty if a key has no measured worker. */
+    OptionalLong totalInKb() {
+      if (!largestInKb.keySet().containsAll(workers.keySet())) {
+        return OptionalLong.empty();
+      }
+      return OptionalLong.of(
+          workers.entrySet().stream()
+              .mapToLong(e -> e.getValue() * largestInKb.get(e.getKey()))
+              .sum());
+    }
+  }
+
+  /**
+   * Returns the memory of the live workers without measuring it again, which makes it cheap.
+   *
+   * @param countEvicted whether workers count that are being evicted, but may still be running.
+   */
+  WorkerMemory getLastWorkerMemory(boolean countEvicted) {
+    Map<Integer, Integer> workers = new HashMap<>();
+    Map<Integer, Long> largestInKb = new HashMap<>();
+    for (WorkerProcessMetrics metrics : pidToWorkerProcessMetrics.values()) {
+      WorkerProcessStatus status = metrics.getStatus();
+      if (status.isKilled() || (!countEvicted && status.isPendingEviction())) {
+        continue;
+      }
+      workers.merge(metrics.getWorkerKeyHash(), 1, Integer::sum);
+      if (metrics.isMeasurable()) {
+        long memoryInKb = metrics.getUsedMemoryInKb();
+        largestInKb.merge(metrics.getWorkerKeyHash(), memoryInKb, Math::max);
+      }
+    }
+    return new WorkerMemory(ImmutableMap.copyOf(workers), ImmutableMap.copyOf(largestInKb));
   }
 
   public ImmutableList<WorkerProcessMetrics> collectMetrics() {

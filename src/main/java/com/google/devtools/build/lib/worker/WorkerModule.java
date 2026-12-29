@@ -195,7 +195,7 @@ public class WorkerModule extends BlazeModule {
     workerLifecycleManager.start();
 
     // Reset the pool at the beginning of each build.
-    workerPool.reset();
+    workerPool.reset(options.getTotalWorkerMemoryLimitMb());
   }
 
   private void removeStaleTrash(Path workerDir, Path trashBase) {

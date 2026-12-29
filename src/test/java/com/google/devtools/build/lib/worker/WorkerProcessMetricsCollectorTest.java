@@ -108,6 +108,60 @@ public class WorkerProcessMetricsCollectorTest {
     }
   }
 
+  private WorkerProcessStatus registerWorker(long processId, int workerKeyHash) {
+    WorkerProcessStatus status = new WorkerProcessStatus();
+    spyCollector.registerWorker(
+        /* workerId= */ (int) processId,
+        processId,
+        status,
+        JAVAC_MNEMONIC,
+        /* isMultiplex= */ false,
+        /* isSandboxed= */ false,
+        workerKeyHash,
+        /* cgroup= */ null);
+    return status;
+  }
+
+  private WorkerProcessStatus registerWorkerWithMemory(
+      long processId, int workerKeyHash, int memoryInKb) {
+    WorkerProcessStatus status = registerWorker(processId, workerKeyHash);
+    spyCollector
+        .getPidToWorkerProcessMetrics()
+        .get(processId)
+        .addCollectedMetrics(memoryInKb, clock.now());
+    return status;
+  }
+
+  @Test
+  public void testLastWorkerMemory_countsLargestWorkerOfEachKey() throws Exception {
+    registerWorkerWithMemory(PROCESS_ID_1, WORKER_KEY_HASH_1, 1000);
+    registerWorkerWithMemory(PROCESS_ID_2, WORKER_KEY_HASH_1, 300);
+    registerWorkerWithMemory(PROCESS_ID_3, WORKER_KEY_HASH_2, 50);
+    WorkerProcessStatus status = registerWorkerWithMemory(PROCESS_ID_4, WORKER_KEY_HASH_1, 5000);
+
+    status.maybeUpdateStatus(WorkerProcessStatus.Status.PENDING_KILL_DUE_TO_MEMORY_PRESSURE);
+    assertThat(spyCollector.getLastWorkerMemory(/* countEvicted= */ true).totalInKb())
+        .hasValue(15050);
+    assertThat(spyCollector.getLastWorkerMemory(/* countEvicted= */ false).totalInKb())
+        .hasValue(2050);
+
+    status.setKilled();
+    assertThat(spyCollector.getLastWorkerMemory(/* countEvicted= */ true).totalInKb())
+        .hasValue(2050);
+  }
+
+  @Test
+  public void testLastWorkerMemory_emptyIfKeyWasNotMeasured() throws Exception {
+    registerWorkerWithMemory(PROCESS_ID_1, WORKER_KEY_HASH_1, 1000);
+    registerWorker(PROCESS_ID_2, WORKER_KEY_HASH_1);
+    assertThat(spyCollector.getLastWorkerMemory(/* countEvicted= */ true).totalInKb())
+        .hasValue(2000);
+
+    registerWorker(PROCESS_ID_3, WORKER_KEY_HASH_2);
+
+    assertThat(spyCollector.getLastWorkerMemory(/* countEvicted= */ true).totalInKb()).isEmpty();
+  }
+
   @Test
   public void testRegisterWorker_insertDifferent() throws Exception {
     spyCollector.registerWorker(

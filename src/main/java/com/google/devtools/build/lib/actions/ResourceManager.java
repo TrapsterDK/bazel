@@ -287,6 +287,7 @@ public class ResourceManager implements ResourceEstimator {
     public void run() {
       try {
         windowUpdate();
+        destroyEvictedWorkers();
       } catch (IOException | InterruptedException e) {
         logger.atWarning().withCause(e).log(
             "Exception while updating window of locally scheduled action: %s", e);
@@ -392,6 +393,7 @@ public class ResourceManager implements ResourceEstimator {
         profiled("Acquiring resources for: " + owner.describe(), ProfilerTask.ACTION_LOCK);
     try {
       resourceLatch = acquire(request);
+      destroyEvictedWorkers();
       if (resourceLatch.getLatch() != null) {
         resourceLatch.getLatch().await();
       }
@@ -411,6 +413,7 @@ public class ResourceManager implements ResourceEstimator {
           }
         }
       }
+      destroyEvictedWorkers();
       throw e;
     }
 
@@ -460,6 +463,11 @@ public class ResourceManager implements ResourceEstimator {
     if (worker == null) {
       runningActions++;
     }
+    // Must come last, so that the worker of this request isn't idle any more. There is no pool if
+    // no spawn runner uses workers.
+    if (workerPool != null) {
+      workerPool.evictExtraWorkers(getUnreservedMemoryMb());
+    }
     return worker;
   }
 
@@ -502,6 +510,7 @@ public class ResourceManager implements ResourceEstimator {
       release(request, worker);
     } finally {
       threadLocked.set(false);
+      destroyEvictedWorkers();
     }
   }
 
@@ -687,16 +696,11 @@ public class ResourceManager implements ResourceEstimator {
     // Comparison below is robust, since any calculation errors will be fixed
     // by the release() method.
 
-    WorkerKey workerKey = resources.getWorkerKey();
-    if (workerKey != null && !this.workerPool.hasAvailableQuota(workerKey)) {
-      return false;
-    }
-
     if (allowOneActionOnResourceUnavailable
         && usedResources.isEmpty()
         && usedLocalTestCount == 0
         && resources.getLocalTestCount() > 0) {
-      return true;
+      return isWorkerAvailable(resources);
     }
 
     int availableLocalTestCount = availableResources.getLocalTestCount();
@@ -736,7 +740,34 @@ public class ResourceManager implements ResourceEstimator {
         return false;
       }
     }
-    return true;
+    return isWorkerAvailable(resources);
+  }
+
+  /**
+   * Returns whether the worker that the request needs, if any, is available.
+   *
+   * <p>Must only be called if everything else is available: the pool takes a refusal as a sign that
+   * it is too small.
+   */
+  private boolean isWorkerAvailable(ResourceSet resources) {
+    WorkerKey workerKey = resources.getWorkerKey();
+    return workerKey == null
+        || workerPool.hasAvailableQuota(workerKey, getUnreservedMemoryMb());
+  }
+
+  /**
+   * Destroys the workers that were evicted when a request was admitted.
+   *
+   * <p>Must not be called with the lock on this object: it waits for the processes to exit.
+   */
+  private void destroyEvictedWorkers() {
+    if (workerPool != null) {
+      workerPool.destroyEvictedWorkers();
+    }
+  }
+
+  private double getUnreservedMemoryMb() {
+    return availableResources.getMemoryMb() - usedResources.getOrDefault(ResourceSet.MEMORY, 0.0);
   }
 
   synchronized boolean isCpuAvailable(Map.Entry<String, Double> resource) {

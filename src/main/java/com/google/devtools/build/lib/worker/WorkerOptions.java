@@ -45,7 +45,7 @@ public abstract class WorkerOptions extends OptionsBase {
    * Defines a resource converter for named values in the form [name=]value, where the value is
    * {@link ResourceConverter.FLAG_SYNTAX}. If no name is provided (used when setting a default),
    * the empty string is used as the key. The default value for unspecified mnemonics is defined in
-   * {@link WorkerPoolImpl.createPool}. "auto" currently returns the default.
+   * {@link WorkerPoolImpl.createPool}. "auto" selects that default.
    */
   public static class MultiResourceConverter extends Converter.Contextless<Entry<String, Integer>> {
 
@@ -54,7 +54,6 @@ public abstract class WorkerOptions extends OptionsBase {
 
     @Override
     public Map.Entry<String, Integer> convert(String input) throws OptionsParsingException {
-      // TODO(steinman): Make auto value return a reasonable multiplier of host capacity.
       if (input == null || input.equals("null") || input.equals("auto")) {
         return Maps.immutableEntry(null, null);
       }
@@ -124,7 +123,8 @@ public abstract class WorkerOptions extends OptionsBase {
               + "there can in some cases be more workers per mnemonic than this flag specifies. "
               + "Takes "
               + ResourceConverter.FLAG_SYNTAX
-              + ". 'auto' calculates a reasonable default based on machine capacity. "
+              + ". 'auto', the default, allows 4, and more when requests had to wait for a worker "
+              + "as long as the first request of a worker takes and there is memory for it. "
               + "\"=value\" sets a default for unspecified mnemonics.",
       allowMultiple = true)
   public abstract List<Map.Entry<String, Integer>> getWorkerMaxInstances();
@@ -146,7 +146,7 @@ public abstract class WorkerOptions extends OptionsBase {
               + "environment, so there can in some cases be more workers per mnemonic than this "
               + "flag specifies. Takes "
               + ResourceConverter.FLAG_SYNTAX
-              + ". 'auto' calculates a reasonable default based on machine capacity. "
+              + ". 'auto', the default, allows 8. "
               + "\"=value\" sets a default for unspecified mnemonics.",
       allowMultiple = true)
   public abstract List<Map.Entry<String, Integer>> getWorkerMaxMultiplexInstances();
@@ -277,7 +277,9 @@ public abstract class WorkerOptions extends OptionsBase {
       effectTags = {OptionEffectTag.EXECUTION, OptionEffectTag.HOST_MACHINE_RESOURCE_OPTIMIZATIONS},
       help =
           "If this limit is greater than zero idle workers might be killed if the total memory"
-              + " usage of all  workers exceed the limit.")
+              + " usage of all  workers exceed the limit. If Bazel chooses the number of workers"
+              + " (see --worker_max_instances), it only starts more than 4 of a kind while they"
+              + " stay within this limit, instead of within the memory that actions leave free.")
   public abstract int getTotalWorkerMemoryLimitMb();
 
   public abstract void setTotalWorkerMemoryLimitMb(int value);
