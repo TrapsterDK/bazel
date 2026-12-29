@@ -790,6 +790,9 @@ Not filed yet:
   sent the exit code, and a command that failed before it started, for example on a bad option or an
   unknown module, sent no `finished` event. Adapted: an early exit still runs the idle tasks
   (#33929), and its `started` event still says why the server was started (#33964).
+- Report a missing module with the failure code `MODULE_NOT_FOUND` instead of `BAD_MODULE` (branch
+  `dx-keep-module-not-found-code`). The error that shows the dependency chain replaced the code. The
+  exit code stays 48.
 
 Kept until the base has the upstream fix, which needs master code that the base lacks:
 
