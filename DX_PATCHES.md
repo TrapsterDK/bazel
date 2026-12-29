@@ -151,7 +151,7 @@ One commit per PR, its head adapted to the base where needed.
   `select()` to the declared type (#34000, stacked on #31046). Without it, #33336, which makes the
   C++, Java and Python types in `@bazel_tools` aliases, brings every declaration of those types back
   into each configuration.
-- Propagate analysis phase flags to the no-config configuration (#31309).
+- Propagate analysis phase flags to the no-config configuration (#31309, by Fabian Meumertzheim).
 - Path mapping support for `cc_common` (#30789).
 - Reset `--allow_analysis_failures` in the exec transition (#33254).
 - Skip `select()` branches set to None in the `values` check (#33304, fixes #33303).
