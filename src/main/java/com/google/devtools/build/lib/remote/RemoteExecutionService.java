@@ -1075,7 +1075,8 @@ public class RemoteExecutionService {
     } else {
       // Consumers read the target through this output, so without native support for symlinks, it
       // has to be a copy if the target is a file.
-      symlink.path().createSymbolicLink(symlink.target());
+      AbstractActionInputPrefetcher.createSymbolicLink(
+          symlink.path(), symlink.target(), SymlinkTargetType.UNSPECIFIED);
     }
   }
 

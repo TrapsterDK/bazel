@@ -609,7 +609,7 @@ public abstract class ActionInputPrefetcherTestBase {
    * Windows by default: a symlink to an existing file is created as a copy of it, any other symlink
    * as a junction, which only resolves to a directory.
    */
-  private void emulateFileSystemWithoutNativeSymlinks() throws IOException {
+  protected void emulateFileSystemWithoutNativeSymlinks() throws IOException {
     doReturn(false).when(fs).supportsSymbolicLinksNatively(any());
     doAnswer(
             invocation -> {

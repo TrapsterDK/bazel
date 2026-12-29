@@ -20,6 +20,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -36,6 +37,7 @@ import com.google.common.collect.Maps;
 import com.google.common.hash.HashCode;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.ActionInputHelper;
+import com.google.devtools.build.lib.actions.ActionInputMap;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Priority;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Reason;
 import com.google.devtools.build.lib.actions.ActionOutputDirectoryHelper;
@@ -76,6 +78,7 @@ import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.build.skyframe.SkyFunction;
 import io.grpc.Status;
 import java.io.FileNotFoundException;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.ConnectException;
@@ -88,6 +91,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Function;
 import javax.annotation.Nullable;
 import javax.net.ssl.SSLHandshakeException;
@@ -364,6 +368,235 @@ public class RemoteActionInputFetcherTest extends ActionInputPrefetcherTestBase 
 
     assertThat(error.getSuppressed()).asList().containsExactly(failure);
     assertThat(error.getLostArtifacts(inputResolver(metadata)).isEmpty()).isTrue();
+  }
+
+  @Test
+  public void createSymbolicLink_whileTargetIsMovedIntoPlace_waitsForMove() throws Exception {
+    assertSymlinkWaitsForPrefetchOfItsTarget("file", /* resolvedPath= */ null);
+  }
+
+  @Test
+  public void createSymbolicLink_targetBelowSymlinkToDirectory_waitsForMove() throws Exception {
+    Path outputRoot = artifactRoot.getRoot().asPath();
+    outputRoot.getChild("dirlink").createSymbolicLink(outputRoot);
+
+    assertSymlinkWaitsForPrefetchOfItsTarget("dirlink/file", /* resolvedPath= */ null);
+  }
+
+  @Test
+  public void createSymbolicLink_whileTargetIsReplacedByCopy_waitsForCopy() throws Exception {
+    assertSymlinkWaitsForPrefetchOfItsTarget(
+        "file", artifactRoot.getRoot().asPath().getChild("target").asFragment());
+  }
+
+  @Test
+  public void prefetchFiles_whileSymlinkInChainIsReplacedByCopy_waitsForCopy() throws Exception {
+    byte[] contents = "contents".getBytes(StandardCharsets.UTF_8);
+    var digest = digestUtil.compute(contents);
+    var cache =
+        newCombinedCache(
+            digestUtil, Map.of(HashCode.fromBytes(DigestUtil.toBinaryDigest(digest)), contents));
+    var externalDir = PathFragment.create("/output_base/external");
+    var overlayFs = new RemoteExternalOverlayFileSystem(externalDir, fs);
+    var reporter = new Reporter(new EventBusEventHandler(eventBus));
+    var prefetcher =
+        new RemoteActionInputFetcher(
+            reporter,
+            "none",
+            "none",
+            cache,
+            overlayFs.getPath(execRoot.asFragment()),
+            tempPathGenerator,
+            DUMMY_REMOTE_OUTPUT_CHECKER,
+            ActionOutputDirectoryHelper.createForTesting(),
+            OutputPermissions.READONLY);
+    emulateFileSystemWithoutNativeSymlinks();
+    // The repo contains the chain of symlinks link -> dir/link -> file.
+    var dir =
+        Directory.newBuilder()
+            .addSymlinks(SymlinkNode.newBuilder().setName("link").setTarget("../file"))
+            .build();
+    var tree =
+        Tree.newBuilder()
+            .setRoot(
+                Directory.newBuilder()
+                    .addFiles(FileNode.newBuilder().setName("file").setDigest(digest))
+                    .addDirectories(
+                        DirectoryNode.newBuilder()
+                            .setName("dir")
+                            .setDigest(digestUtil.compute(dir)))
+                    .addSymlinks(SymlinkNode.newBuilder().setName("link").setTarget("dir/link")))
+            .addChildren(dir)
+            .build();
+    var link = externalDir.getRelative("repo/link");
+    var linkInDir = externalDir.getRelative("repo/dir/link");
+    // Materializing the directory for another action replaces dir/link even if it exists already.
+    // Do what it does on this thread instead of on one of the materialization executor, so that the
+    // test can tell when it waits for a lock.
+    var materializingThread =
+        new TestThread(
+            () -> {
+              var metadata =
+                  ((FileStatusWithMetadata) overlayFs.getPath(linkInDir).stat()).getMetadata();
+              prefetcher.invalidateDownloads(ImmutableList.of(linkInDir));
+              wait(
+                  prefetcher.prefetchFilesInterruptibly(
+                      action,
+                      ImmutableList.of(ActionInputHelper.fromPath(linkInDir)),
+                      unused -> metadata,
+                      Priority.MEDIUM,
+                      Reason.INPUTS));
+            });
+    // On Windows, a file can't be opened by others while it is being written. The writer keeps its
+    // handle open until the prefetch has tried to open dir/link.
+    var openAttempt = new ReentrantReadWriteLock();
+    var handleOpen = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              if (materializingThread.getState() != Thread.State.NEW) {
+                return invocation.callRealMethod();
+              }
+              openAttempt.writeLock().lock();
+              try {
+                materializingThread.start();
+                awaitFinishedOrWaitingForLock(materializingThread);
+                if (handleOpen.get()) {
+                  throw new FileNotFoundException(
+                      linkInDir
+                          + " (The process cannot access the file because it is being used by"
+                          + " another process)");
+                }
+                return invocation.callRealMethod();
+              } finally {
+                openAttempt.writeLock().unlock();
+              }
+            })
+        .when(fs)
+        .getInputStream(linkInDir);
+    doAnswer(
+            invocation -> {
+              var out = (OutputStream) invocation.callRealMethod();
+              if (materializingThread.isAlive()) {
+                handleOpen.set(true);
+                openAttempt.readLock().lock();
+                openAttempt.readLock().unlock();
+                handleOpen.set(false);
+              }
+              return out;
+            })
+        .when(fs)
+        .getOutputStream(eq(linkInDir), anyBoolean(), anyBoolean());
+    overlayFs.beforeCommand(
+        cache, prefetcher, reporter, "none", "none", () -> null, Duration.ofHours(1));
+    try {
+      assertThat(
+              overlayFs.injectRemoteRepo(
+                  RepositoryName.create("repo"),
+                  digestUtil.compute(tree),
+                  tree,
+                  "marker",
+                  mock(SkyFunction.Environment.class)))
+          .isTrue();
+      var metadata = ((FileStatusWithMetadata) overlayFs.getPath(link).stat()).getMetadata();
+
+      wait(
+          prefetcher.prefetchFilesInterruptibly(
+              action,
+              ImmutableList.of(ActionInputHelper.fromPath(link)),
+              unused -> metadata,
+              Priority.MEDIUM,
+              Reason.INPUTS));
+
+      materializingThread.joinAndAssertState(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
+      for (var path : ImmutableList.of(link, linkInDir)) {
+        assertThat(FileSystemUtils.readContent(fs.getPath(path))).isEqualTo(contents);
+      }
+    } finally {
+      overlayFs.afterCommand();
+    }
+  }
+
+  /**
+   * Creates a symlink to an input in one action while the input is being put in place for another
+   * one, on a file system that copies the target of a symlink.
+   *
+   * @param target the path of the input below the output root, through which it is linked to
+   * @param resolvedPath the path of the file that the input is a symlink to, if any
+   */
+  private void assertSymlinkWaitsForPrefetchOfItsTarget(
+      String target, @Nullable PathFragment resolvedPath) throws Exception {
+    Map<ActionInput, FileArtifactValue> metadata = new HashMap<>();
+    Map<HashCode, byte[]> cas = new HashMap<>();
+    Artifact input = createRemoteArtifact("file", "hello world", resolvedPath, metadata, cas);
+    PathFragment inputPath = input.getPath().asFragment();
+    var prefetcher = (RemoteActionInputFetcher) createPrefetcher(cas);
+    emulateFileSystemWithoutNativeSymlinks();
+    if (resolvedPath != null) {
+      // The action that creates the input doesn't wait for its target to be downloaded.
+      input.getPath().createSymbolicLink(resolvedPath);
+    }
+    var actionFs =
+        new RemoteActionFileSystem(
+            fs,
+            execRoot.asFragment(),
+            artifactRoot.getExecPathString(),
+            new ActionInputMap(0),
+            prefetcher);
+    Path outputRoot = artifactRoot.getRoot().asPath();
+    actionFs.getPath(outputRoot.asFragment()).createDirectoryAndParents();
+    Path link = outputRoot.getChild("link");
+    PathFragment targetPath = outputRoot.getRelative(target).asFragment();
+    var linkingThread =
+        new TestThread(() -> actionFs.getPath(link.asFragment()).createSymbolicLink(targetPath));
+    // On Windows, a file that is being renamed or copied is visible at its new path before the
+    // handle used for that is closed, but can't be opened by others in between.
+    var handleOpen = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              handleOpen.set(true);
+              var result = invocation.callRealMethod();
+              linkingThread.start();
+              awaitFinishedOrWaitingForLock(linkingThread);
+              handleOpen.set(false);
+              return result;
+            })
+        .when(fs)
+        .renameTo(any(), eq(inputPath));
+    doAnswer(
+            invocation -> {
+              handleOpen.set(true);
+              return new FilterOutputStream((OutputStream) invocation.callRealMethod()) {
+                @Override
+                public void close() throws IOException {
+                  super.close();
+                  linkingThread.start();
+                  awaitFinishedOrWaitingForLock(linkingThread);
+                  handleOpen.set(false);
+                }
+              };
+            })
+        .when(fs)
+        .getOutputStream(eq(inputPath), anyBoolean(), anyBoolean());
+    doAnswer(
+            invocation -> {
+              if (handleOpen.get()) {
+                throw new FileNotFoundException(
+                    targetPath
+                        + " (The process cannot access the file because it is being used by"
+                        + " another process)");
+              }
+              return invocation.callRealMethod();
+            })
+        .when(fs)
+        .getInputStream(targetPath);
+
+    wait(
+        prefetcher.prefetchFilesInterruptibly(
+            action, metadata.keySet(), metadata::get, Priority.MEDIUM, Reason.INPUTS));
+
+    linkingThread.joinAndAssertState(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
+    assertThat(link.isSymbolicLink()).isFalse();
+    assertThat(FileSystemUtils.readContent(link, StandardCharsets.UTF_8)).isEqualTo("hello world");
   }
 
   /** Prefetches the given files from a cache that fails to download each of them. */

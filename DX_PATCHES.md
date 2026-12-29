@@ -733,6 +733,12 @@ Filed upstream:
   empty files, which failed. Also handles spaces and git's quoting in the paths of all entries.
 - Fail on binary changes and copies in a git-style patch, which aren't supported, instead of
   skipping them (#34054, issue #34053). Goes on top of #34052.
+- Don't copy an input while another action's prefetch puts it in place (Windows without
+  `--windows_enable_symlinks`) (#34158, issue #34157). A symlink action, a prefetch of a symlink, or
+  a spawn with a symlink output copies the target without waiting for other prefetches, and failed
+  with "being used by another process" if the target was just being moved into place or copied. Goes
+  on top of #33664. On a windows-2022 runner (TrapsterDK run 52597903769, upstream version), a build
+  made for this failed 10 of 10 times without the patch and 0 of 10 with it.
 
 Not filed yet:
 
